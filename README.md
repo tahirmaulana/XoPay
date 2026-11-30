@@ -39,7 +39,6 @@ Isi variabel berikut secara manual:
 - `HOST`: alamat bind backend.
 - `SEED_FIXTURES`: gunakan `true` hanya untuk membuat atau menyinkronkan fixture awal.
 
-Jangan commit file `.env` atau credential Aiven ke repository.
 
 ### Instalasi dan validasi
 
@@ -181,27 +180,3 @@ PIN tidak dapat digunakan untuk memilih atau mengotorisasi wallet user lain kare
 12. Payment intent berubah dari `ACTIVE` menjadi `PAID` dalam transaksi PostgreSQL yang sama.
 
 QR bersifat single-use dan secara default kedaluwarsa setelah 300 detik.
-
-## Aturan Keamanan Repository
-
-File berikut tidak boleh di-commit:
-
-- `.env`
-- `.env.*`, kecuali `.env.example`
-- `.context/`
-- `CONTEXT.md`
-- Database connection URI
-- Password Aiven
-- JWT secret
-- QR signing secret
-
-Pastikan `.gitignore` mencakup:
-
-```gitignore
-.context/
-CONTEXT.md
-
-.env
-.env.*
-!.env.example
-```
