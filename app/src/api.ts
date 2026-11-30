@@ -1,0 +1,165 @@
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+
+export const BASE_URL =
+  process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:3000';
+
+const TOKEN_KEY = 'xopay_token';
+
+export async function getToken(): Promise<string | null> {
+  try {
+    if (Platform.OS === 'web') {
+      return globalThis.localStorage?.getItem(TOKEN_KEY) ?? null;
+    }
+
+    return await SecureStore.getItemAsync(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function setToken(token: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    globalThis.localStorage?.setItem(TOKEN_KEY, token);
+    return;
+  }
+
+  await SecureStore.setItemAsync(TOKEN_KEY, token);
+}
+
+export async function clearToken(): Promise<void> {
+  if (Platform.OS === 'web') {
+    globalThis.localStorage?.removeItem(TOKEN_KEY);
+    return;
+  }
+
+  await SecureStore.deleteItemAsync(TOKEN_KEY);
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = await getToken();
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {})
+  };
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${BASE_URL}${path}`, {
+    ...options,
+    headers
+  });
+
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const message =
+      data && typeof data.error === 'string'
+        ? data.error
+        : `HTTP ${response.status}`;
+
+    throw new Error(message);
+  }
+
+  return data as T;
+}
+
+export interface Wallet {
+  id: string;
+  username: string;
+  name: string;
+  displayName: string;
+  balance: number;
+  currency: 'IDR';
+}
+
+export interface PaymentIntentResolution {
+  paymentIntent: {
+    id: string;
+    payee: {
+      username: string;
+      displayName: string;
+    };
+    amount: number | null;
+    expiresAt: string;
+  };
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<{ token: string; wallet: Wallet }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password })
+    }),
+
+  me: () =>
+    request<{ wallet: Wallet }>('/me'),
+
+  myQr: (amount?: number) =>
+    request<{
+      qr: string;
+      paymentIntent: {
+        id: string;
+        amount: number | null;
+        expiresAt: string;
+      };
+      payload: {
+        exp: number;
+      };
+    }>('/me/qr', {
+      method: 'POST',
+      body: JSON.stringify(
+        amount === undefined ? {} : { amount }
+      )
+    }),
+
+  resolveQr: (qr: string) =>
+    request<PaymentIntentResolution>('/qr/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ qr })
+    }),
+
+  pay: (qr: string, pin: string, amount?: number) =>
+    request<{
+      ok: true;
+      transaction: {
+        id: string;
+        amount: number;
+        status: 'COMPLETED';
+        createdAt: string;
+      };
+      payer: Wallet;
+      payee: Wallet;
+    }>('/payments', {
+      method: 'POST',
+      body: JSON.stringify(
+        amount === undefined
+          ? { qr, pin }
+          : { qr, amount, pin }
+      )
+    }),
+
+  transactions: () =>
+    request<{
+      transactions: Array<{
+        id: string;
+        at: number;
+        createdAt: string;
+        amount: number;
+        status: 'COMPLETED';
+        from: string;
+        to: string;
+        direction: 'OUTGOING' | 'INCOMING';
+        counterparty: {
+          username: string;
+          displayName: string;
+        };
+      }>;
+    }>('/transactions')
+};

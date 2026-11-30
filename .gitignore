@@ -1,0 +1,27 @@
+node_modules/
+.expo/
+dist/
+server/db.json
+.env
+.DS_Store
+
+# XoPay backend
+server/.env
+server/dist/
+
+# Local context snapshots
+.context/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+
+# Local context snapshots
+.context/
+CONTEXT.md
+
+# Environment files
+.env
+.env.*
+!.env.example

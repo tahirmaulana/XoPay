@@ -1,0 +1,708 @@
+import { compare } from 'bcryptjs';
+import cors from 'cors';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { createToken, requireAuth } from './auth';
+import { config } from './config';
+import { pool, query, transaction } from './database';
+import { createQr, verifyQr } from './qr';
+import { initializeSchema, seedFixtures } from './schema';
+import type { AuthenticatedRequest } from './types';
+
+interface WalletRow {
+  user_id: string;
+  wallet_id: string;
+  username: string;
+  display_name: string;
+  password_hash: string;
+  pin_hash: string;
+  status: string;
+  balance: string;
+  currency: string;
+}
+
+interface IntentRow {
+  id: string;
+  nonce: string;
+  fixed_amount: string | null;
+  status: string;
+  expires_at: Date;
+  payee_wallet_id: string;
+  payee_username: string;
+  payee_display_name: string;
+}
+
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+const loginSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(1)
+    .max(32)
+    .transform((value) => value.toLowerCase()),
+  password: z
+    .string()
+    .regex(/^\d{8}$/, 'Password harus terdiri dari 8 digit')
+});
+
+const createQrSchema = z.object({
+  amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
+});
+
+const qrSchema = z.object({
+  qr: z.string().min(1)
+});
+
+const paymentSchema = z.object({
+  qr: z.string().min(1),
+  amount: z
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional(),
+  pin: z.string().regex(/^\d{8}$/, 'PIN harus terdiri dari 8 digit')
+});
+
+function publicWallet(row: WalletRow) {
+  return {
+    id: row.wallet_id,
+    username: row.username,
+    name: row.display_name,
+    displayName: row.display_name,
+    balance: Number(row.balance),
+    currency: row.currency
+  };
+}
+
+function requireRequestAuth(request: AuthenticatedRequest) {
+  if (!request.auth) {
+    throw new HttpError(401, 'Unauthorized');
+  }
+
+  return request.auth;
+}
+
+async function getActiveWalletByUserId(userId: string): Promise<WalletRow | null> {
+  const result = await query<WalletRow>(
+    `
+      SELECT
+        u.id AS user_id,
+        w.id AS wallet_id,
+        u.username,
+        u.display_name,
+        u.password_hash,
+        u.pin_hash,
+        u.status,
+        w.balance::TEXT,
+        w.currency
+      FROM users u
+      JOIN wallets w ON w.user_id = u.id AND w.currency = 'IDR'
+      WHERE u.id = $1 AND u.status = 'ACTIVE'
+      LIMIT 1
+    `,
+    [userId]
+  );
+
+  return result.rows[0] ?? null;
+}
+
+function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+
+  if (!parsed.success) {
+    throw new HttpError(
+      400,
+      parsed.error.issues[0]?.message ?? 'Request tidak valid'
+    );
+  }
+
+  return parsed.data;
+}
+
+const app = express();
+
+app.disable('x-powered-by');
+app.use(
+  cors({
+    origin: config.CORS_ORIGIN.split(',').map((value) => value.trim()),
+    credentials: false
+  })
+);
+app.use(express.json({ limit: '32kb' }));
+
+app.get('/', (_request, response) => {
+  response.json({
+    ok: true,
+    name: 'XoPay',
+    mode: 'closed-loop-dummy'
+  });
+});
+
+app.get('/health', async (_request, response, next) => {
+  try {
+    await query('SELECT 1');
+    response.json({ ok: true, database: 'connected' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/auth/login', async (request, response, next) => {
+  try {
+    const input = parseBody(loginSchema, request.body);
+
+    const result = await query<WalletRow>(
+      `
+        SELECT
+          u.id AS user_id,
+          w.id AS wallet_id,
+          u.username,
+          u.display_name,
+          u.password_hash,
+          u.pin_hash,
+          u.status,
+          w.balance::TEXT,
+          w.currency
+        FROM users u
+        JOIN wallets w ON w.user_id = u.id AND w.currency = 'IDR'
+        WHERE u.username = $1
+        LIMIT 1
+      `,
+      [input.username]
+    );
+
+    const wallet = result.rows[0];
+
+    if (
+      !wallet ||
+      wallet.status !== 'ACTIVE' ||
+      !(await compare(input.password, wallet.password_hash))
+    ) {
+      throw new HttpError(401, 'Username atau password salah');
+    }
+
+    const token = createToken({
+      userId: wallet.user_id,
+      walletId: wallet.wallet_id,
+      username: wallet.username,
+      displayName: wallet.display_name
+    });
+
+    response.json({
+      token,
+      wallet: publicWallet(wallet)
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/me', requireAuth, async (request: AuthenticatedRequest, response, next) => {
+  try {
+    const auth = requireRequestAuth(request);
+    const wallet = await getActiveWalletByUserId(auth.userId);
+
+    if (!wallet) {
+      throw new HttpError(401, 'Unauthorized');
+    }
+
+    response.json({ wallet: publicWallet(wallet) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post(
+  '/me/qr',
+  requireAuth,
+  async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const auth = requireRequestAuth(request);
+      const input = parseBody(createQrSchema, request.body ?? {});
+      const nonce = randomUUID();
+
+      const result = await query<{
+        id: string;
+        expires_at: Date;
+      }>(
+        `
+          INSERT INTO payment_intents (
+            payee_wallet_id,
+            nonce,
+            fixed_amount,
+            expires_at
+          )
+          VALUES (
+            $1,
+            $2,
+            $3,
+            NOW() + ($4 * INTERVAL '1 second')
+          )
+          RETURNING id, expires_at
+        `,
+        [
+          auth.walletId,
+          nonce,
+          input.amount ?? null,
+          config.QR_TTL_SECONDS
+        ]
+      );
+
+      const intent = result.rows[0];
+
+      if (!intent) {
+        throw new Error('Payment intent gagal dibuat');
+      }
+
+      const qr = createQr({
+        v: 1,
+        paymentIntentId: intent.id,
+        nonce
+      });
+
+      response.status(201).json({
+        qr,
+        paymentIntent: {
+          id: intent.id,
+          amount: input.amount ?? null,
+          expiresAt: intent.expires_at
+        },
+        payload: {
+          exp: intent.expires_at.getTime()
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+app.post(
+  '/qr/resolve',
+  requireAuth,
+  async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const auth = requireRequestAuth(request);
+      const input = parseBody(qrSchema, request.body);
+      const payload = verifyQr(input.qr);
+
+      if (!payload) {
+        throw new HttpError(400, 'QR tidak valid');
+      }
+
+      const result = await query<IntentRow>(
+        `
+          SELECT
+            pi.id,
+            pi.nonce::TEXT,
+            pi.fixed_amount::TEXT,
+            pi.status,
+            pi.expires_at,
+            pi.payee_wallet_id,
+            u.username AS payee_username,
+            u.display_name AS payee_display_name
+          FROM payment_intents pi
+          JOIN wallets w ON w.id = pi.payee_wallet_id
+          JOIN users u ON u.id = w.user_id
+          WHERE pi.id = $1 AND pi.nonce = $2
+          LIMIT 1
+        `,
+        [payload.paymentIntentId, payload.nonce]
+      );
+
+      const intent = result.rows[0];
+
+      if (!intent) {
+        throw new HttpError(404, 'QR tidak ditemukan');
+      }
+
+      if (intent.payee_wallet_id === auth.walletId) {
+        throw new HttpError(400, 'Tidak bisa membayar QR milik sendiri');
+      }
+
+      if (intent.status !== 'ACTIVE') {
+        throw new HttpError(409, 'QR sudah tidak aktif');
+      }
+
+      if (intent.expires_at.getTime() <= Date.now()) {
+        await query(
+          `
+            UPDATE payment_intents
+            SET status = 'EXPIRED'
+            WHERE id = $1 AND status = 'ACTIVE'
+          `,
+          [intent.id]
+        );
+
+        throw new HttpError(410, 'QR sudah kedaluwarsa');
+      }
+
+      response.json({
+        paymentIntent: {
+          id: intent.id,
+          payee: {
+            username: intent.payee_username,
+            displayName: intent.payee_display_name
+          },
+          amount:
+            intent.fixed_amount === null ? null : Number(intent.fixed_amount),
+          expiresAt: intent.expires_at
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+app.post(
+  '/payments',
+  requireAuth,
+  async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const auth = requireRequestAuth(request);
+      const input = parseBody(paymentSchema, request.body);
+      const payload = verifyQr(input.qr);
+
+      const payerCredential = await getActiveWalletByUserId(auth.userId);
+
+      if (
+        !payerCredential ||
+        !(await compare(input.pin, payerCredential.pin_hash))
+      ) {
+        throw new HttpError(401, 'PIN transaksi salah');
+      }
+
+      if (!payload) {
+        throw new HttpError(400, 'QR tidak valid');
+      }
+
+      const result = await transaction(async (client) => {
+        const intentResult = await client.query<IntentRow>(
+          `
+            SELECT
+              pi.id,
+              pi.nonce::TEXT,
+              pi.fixed_amount::TEXT,
+              pi.status,
+              pi.expires_at,
+              pi.payee_wallet_id,
+              u.username AS payee_username,
+              u.display_name AS payee_display_name
+            FROM payment_intents pi
+            JOIN wallets w ON w.id = pi.payee_wallet_id
+            JOIN users u ON u.id = w.user_id
+            WHERE pi.id = $1 AND pi.nonce = $2
+            FOR UPDATE OF pi
+          `,
+          [payload.paymentIntentId, payload.nonce]
+        );
+
+        const intent = intentResult.rows[0];
+
+        if (!intent) {
+          throw new HttpError(404, 'QR tidak ditemukan');
+        }
+
+        if (intent.payee_wallet_id === auth.walletId) {
+          throw new HttpError(400, 'Tidak bisa membayar QR milik sendiri');
+        }
+
+        if (intent.status !== 'ACTIVE') {
+          throw new HttpError(409, 'QR sudah dipakai atau tidak aktif');
+        }
+
+        if (intent.expires_at.getTime() <= Date.now()) {
+          await client.query(
+            `
+              UPDATE payment_intents
+              SET status = 'EXPIRED'
+              WHERE id = $1
+            `,
+            [intent.id]
+          );
+
+          throw new HttpError(410, 'QR sudah kedaluwarsa');
+        }
+
+        const amount =
+          intent.fixed_amount === null
+            ? input.amount
+            : Number(intent.fixed_amount);
+
+        if (!amount || !Number.isSafeInteger(amount) || amount <= 0) {
+          throw new HttpError(400, 'Nominal pembayaran tidak valid');
+        }
+
+        const walletIds = [auth.walletId, intent.payee_wallet_id].sort();
+
+        const walletResult = await client.query<{
+          id: string;
+          balance: string;
+        }>(
+          `
+            SELECT id, balance::TEXT
+            FROM wallets
+            WHERE id = ANY($1::UUID[])
+            ORDER BY id
+            FOR UPDATE
+          `,
+          [walletIds]
+        );
+
+        const balances = new Map(
+          walletResult.rows.map((wallet) => [
+            wallet.id,
+            Number(wallet.balance)
+          ])
+        );
+
+        const payerBalance = balances.get(auth.walletId);
+        const payeeBalance = balances.get(intent.payee_wallet_id);
+
+        if (payerBalance === undefined || payeeBalance === undefined) {
+          throw new HttpError(404, 'Wallet tidak ditemukan');
+        }
+
+        if (payerBalance < amount) {
+          throw new HttpError(409, 'Saldo tidak cukup');
+        }
+
+        const payerBalanceAfter = payerBalance - amount;
+        const payeeBalanceAfter = payeeBalance + amount;
+
+        await client.query(
+          `
+            UPDATE wallets
+            SET
+              balance = CASE
+                WHEN id = $1 THEN $3
+                WHEN id = $2 THEN $4
+              END,
+              version = version + 1,
+              updated_at = NOW()
+            WHERE id IN ($1, $2)
+          `,
+          [
+            auth.walletId,
+            intent.payee_wallet_id,
+            payerBalanceAfter,
+            payeeBalanceAfter
+          ]
+        );
+
+        const transactionResult = await client.query<{
+          id: string;
+          created_at: Date;
+        }>(
+          `
+            INSERT INTO transactions (
+              payment_intent_id,
+              payer_wallet_id,
+              payee_wallet_id,
+              amount
+            )
+            VALUES ($1, $2, $3, $4)
+            RETURNING id, created_at
+          `,
+          [
+            intent.id,
+            auth.walletId,
+            intent.payee_wallet_id,
+            amount
+          ]
+        );
+
+        const completedTransaction = transactionResult.rows[0];
+
+        if (!completedTransaction) {
+          throw new Error('Transaction record gagal dibuat');
+        }
+
+        await client.query(
+          `
+            INSERT INTO ledger_entries (
+              transaction_id,
+              wallet_id,
+              direction,
+              amount,
+              balance_after
+            )
+            VALUES
+              ($1, $2, 'DEBIT', $4, $5),
+              ($1, $3, 'CREDIT', $4, $6)
+          `,
+          [
+            completedTransaction.id,
+            auth.walletId,
+            intent.payee_wallet_id,
+            amount,
+            payerBalanceAfter,
+            payeeBalanceAfter
+          ]
+        );
+
+        await client.query(
+          `
+            UPDATE payment_intents
+            SET status = 'PAID', paid_at = NOW()
+            WHERE id = $1
+          `,
+          [intent.id]
+        );
+
+        return {
+          transaction: {
+            id: completedTransaction.id,
+            amount,
+            status: 'COMPLETED',
+            createdAt: completedTransaction.created_at
+          },
+          payer: {
+            id: auth.walletId,
+            username: auth.username,
+            name: auth.displayName,
+            displayName: auth.displayName,
+            balance: payerBalanceAfter,
+            currency: 'IDR'
+          },
+          payee: {
+            id: intent.payee_wallet_id,
+            username: intent.payee_username,
+            name: intent.payee_display_name,
+            displayName: intent.payee_display_name,
+            balance: payeeBalanceAfter,
+            currency: 'IDR'
+          }
+        };
+      });
+
+      response.status(201).json({
+        ok: true,
+        ...result
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+app.get(
+  '/transactions',
+  requireAuth,
+  async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const auth = requireRequestAuth(request);
+
+      const result = await query<{
+        id: string;
+        amount: string;
+        status: string;
+        created_at: Date;
+        payer_wallet_id: string;
+        payee_wallet_id: string;
+        payer_username: string;
+        payer_display_name: string;
+        payee_username: string;
+        payee_display_name: string;
+      }>(
+        `
+          SELECT
+            t.id,
+            t.amount::TEXT,
+            t.status,
+            t.created_at,
+            t.payer_wallet_id,
+            t.payee_wallet_id,
+            payer.username AS payer_username,
+            payer.display_name AS payer_display_name,
+            payee.username AS payee_username,
+            payee.display_name AS payee_display_name
+          FROM transactions t
+          JOIN wallets payer_wallet ON payer_wallet.id = t.payer_wallet_id
+          JOIN users payer ON payer.id = payer_wallet.user_id
+          JOIN wallets payee_wallet ON payee_wallet.id = t.payee_wallet_id
+          JOIN users payee ON payee.id = payee_wallet.user_id
+          WHERE t.payer_wallet_id = $1 OR t.payee_wallet_id = $1
+          ORDER BY t.created_at DESC
+          LIMIT 50
+        `,
+        [auth.walletId]
+      );
+
+      response.json({
+        transactions: result.rows.map((row) => ({
+          id: row.id,
+          at: row.created_at.getTime(),
+          createdAt: row.created_at,
+          amount: Number(row.amount),
+          status: row.status,
+          from: row.payer_wallet_id,
+          to: row.payee_wallet_id,
+          direction:
+            row.payer_wallet_id === auth.walletId ? 'OUTGOING' : 'INCOMING',
+          counterparty:
+            row.payer_wallet_id === auth.walletId
+              ? {
+                  username: row.payee_username,
+                  displayName: row.payee_display_name
+                }
+              : {
+                  username: row.payer_username,
+                  displayName: row.payer_display_name
+                }
+        }))
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+app.use((_request, response) => {
+  response.status(404).json({ error: 'Endpoint tidak ditemukan' });
+});
+
+app.use(
+  (
+    error: unknown,
+    _request: Request,
+    response: Response,
+    _next: NextFunction
+  ) => {
+    if (error instanceof HttpError) {
+      response.status(error.status).json({ error: error.message });
+      return;
+    }
+
+    console.error(error);
+    response.status(500).json({ error: 'Internal server error' });
+  }
+);
+
+async function start(): Promise<void> {
+  await initializeSchema();
+  await seedFixtures();
+
+  app.listen(config.PORT, config.HOST, () => {
+    console.log(
+      `XoPay backend berjalan di http://${config.HOST}:${config.PORT}`
+    );
+  });
+}
+
+start().catch(async (error) => {
+  console.error('XoPay gagal dijalankan:', error);
+  await pool.end();
+  process.exit(1);
+});

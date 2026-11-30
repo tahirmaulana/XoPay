@@ -1,0 +1,26 @@
+{
+  "name": "xopay",
+  "version": "1.0.0",
+  "private": true,
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~3.2.3",
+    "@types/react": "~18.2.79",
+    "expo": "~51.0.28",
+    "expo-camera": "~15.0.16",
+    "expo-secure-store": "~13.0.2",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "react-native": "0.74.5",
+    "react-native-qrcode-svg": "^6.3.2",
+    "react-native-svg": "15.2.0",
+    "react-native-web": "~0.19.10",
+    "typescript": "~5.3.3"
+  }
+}

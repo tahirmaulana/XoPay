@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "XoPay",
+    "slug": "xopay",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.xopay.app"
+    },
+    "android": {
+      "package": "com.xopay.app"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Izinkan XoPay mengakses kamera untuk scan QR."
+        }
+      ]
+    ],
+    "web": {
+      "favicon": "./src/assets/xopay-favicon-rounded.png"
+    }
+  }
+}
