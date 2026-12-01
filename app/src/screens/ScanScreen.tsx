@@ -14,6 +14,9 @@ import {
   type PaymentIntentResolution,
   type Wallet,
 } from '../api';
+import PaymentNotificationModal, {
+  type PaymentNotificationData,
+} from '../components/PaymentNotificationModal';
 
 const fmt = (value: number) =>
   `Rp ${value.toLocaleString('id-ID')}`;
@@ -34,6 +37,8 @@ export default function ScanScreen({
   const [amountInput, setAmountInput] = useState('');
   const [pin, setPin] = useState('');
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentNotification, setPaymentNotification] =
+    useState<PaymentNotificationData | null>(null);
   const [busy, setBusy] = useState(false);
 
   const resetScan = () => {
@@ -122,21 +127,25 @@ export default function ScanScreen({
         fixedAmount === null ? enteredAmount : undefined
       );
 
-      Alert.alert(
-        'Pembayaran berhasil',
-        `${fmt(result.transaction.amount)} telah dibayar kepada ` +
-          `${result.payee.displayName} (@${result.payee.username}).`
-      );
-
-      onDone();
+      setPaymentNotification({
+        variant: 'success',
+        title: 'Pembayaran Berhasil',
+        message: 'Pembayaran telah diproses.',
+        amount: fmt(result.transaction.amount),
+        counterparty: result.payee.displayName,
+        counterpartyUsername: result.payee.username,
+      });
     } catch (error: any) {
       const message =
         error?.message ?? 'Pembayaran tidak dapat diproses.';
 
       setPaymentError(message);
       setPin('');
-
-      Alert.alert('Pembayaran gagal', message);
+      setPaymentNotification({
+        variant: 'error',
+        title: 'Pembayaran Gagal',
+        message,
+      });
     } finally {
       setBusy(false);
     }
@@ -154,9 +163,29 @@ export default function ScanScreen({
   if (resolution) {
     const paymentIntent = resolution.paymentIntent;
     const fixedAmount = paymentIntent.amount;
+    const paymentSucceeded =
+      paymentNotification?.variant === 'success';
 
     return (
       <View style={s.confirm}>
+        <PaymentNotificationModal
+          visible={paymentNotification !== null}
+          notification={paymentNotification}
+          buttonLabel={
+            paymentSucceeded
+              ? 'Kembali ke Dashboard'
+              : 'Coba Lagi'
+          }
+          onClose={() => {
+            if (paymentSucceeded) {
+              setPaymentNotification(null);
+              onDone();
+              return;
+            }
+
+            setPaymentNotification(null);
+          }}
+        />
         <Text style={s.confirmTitle}>Konfirmasi Pembayaran</Text>
 
         <View style={s.confirmCard}>

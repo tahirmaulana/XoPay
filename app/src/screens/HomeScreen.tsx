@@ -1,4 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   View,
   Text,
@@ -9,6 +14,9 @@ import {
   Alert,
 } from 'react-native';
 import { api, type Wallet } from '../api';
+import PaymentNotificationModal, {
+  type PaymentNotificationData,
+} from '../components/PaymentNotificationModal';
 
 const fmt = (value: number) =>
   `Rp ${value.toLocaleString('id-ID')}`;
@@ -44,6 +52,11 @@ export default function HomeScreen({
   const [currentWallet, setCurrentWallet] = useState(wallet);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [incomingNotification, setIncomingNotification] =
+    useState<PaymentNotificationData | null>(null);
+
+  const transactionBaselineReadyRef = useRef(false);
+  const knownTransactionIdsRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async (showError = false) => {
     try {
@@ -52,8 +65,43 @@ export default function HomeScreen({
         api.transactions(),
       ]);
 
+      const nextTransactions = transactionResult.transactions;
+
       setCurrentWallet(meResult.wallet);
-      setTransactions(transactionResult.transactions);
+      setTransactions(nextTransactions);
+
+      if (!transactionBaselineReadyRef.current) {
+        knownTransactionIdsRef.current = new Set(
+          nextTransactions.map((transaction) => transaction.id)
+        );
+        transactionBaselineReadyRef.current = true;
+        return;
+      }
+
+      const incomingTransaction = nextTransactions.find(
+        (transaction) =>
+          transaction.direction === 'INCOMING' &&
+          !knownTransactionIdsRef.current.has(transaction.id)
+      );
+
+      nextTransactions.forEach((transaction) => {
+        knownTransactionIdsRef.current.add(transaction.id);
+      });
+
+      if (incomingTransaction) {
+        setIncomingNotification((current) =>
+          current ?? {
+            variant: 'incoming',
+            title: 'Pembayaran Masuk',
+            message: 'Saldo XoPay telah diperbarui.',
+            amount: fmt(incomingTransaction.amount),
+            counterparty:
+              incomingTransaction.counterparty.displayName,
+            counterpartyUsername:
+              incomingTransaction.counterparty.username,
+          }
+        );
+      }
     } catch (error: any) {
       if (showError) {
         Alert.alert(
@@ -81,7 +129,15 @@ export default function HomeScreen({
   };
 
   return (
-    <ScrollView
+    <>
+      <PaymentNotificationModal
+        visible={incomingNotification !== null}
+        notification={incomingNotification}
+        buttonLabel="Kembali ke Dashboard"
+        onClose={() => setIncomingNotification(null)}
+      />
+
+      <ScrollView
       style={s.container}
       contentContainerStyle={s.content}
       refreshControl={
@@ -183,7 +239,8 @@ export default function HomeScreen({
           );
         })
       )}
-    </ScrollView>
+      </ScrollView>
+    </>
   );
 }
 
