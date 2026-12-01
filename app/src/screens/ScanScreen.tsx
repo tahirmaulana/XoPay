@@ -8,7 +8,7 @@ import {
   TextInput,
   ActivityIndicator,
 } from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import QrScannerView from '../components/QrScannerView';
 import {
   api,
   type PaymentIntentResolution,
@@ -27,7 +27,6 @@ export default function ScanScreen({
   onBack: () => void;
   onDone: () => void;
 }) {
-  const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [resolution, setResolution] =
     useState<PaymentIntentResolution | null>(null);
@@ -35,12 +34,6 @@ export default function ScanScreen({
   const [amountInput, setAmountInput] = useState('');
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (permission && !permission.granted) {
-      void requestPermission();
-    }
-  }, [permission, requestPermission]);
 
   const resetScan = () => {
     setScanned(false);
@@ -143,32 +136,6 @@ export default function ScanScreen({
       setBusy(false);
     }
   };
-
-  if (!permission) {
-    return (
-      <View style={s.center}>
-        <ActivityIndicator size="large" color="#00B1D4" />
-      </View>
-    );
-  }
-
-  if (!permission.granted) {
-    return (
-      <View style={s.center}>
-        <Text style={s.permissionText}>
-          Izin kamera diperlukan untuk memindai QR.
-        </Text>
-
-        <TouchableOpacity style={s.btn} onPress={requestPermission}>
-          <Text style={s.btnText}>Izinkan Kamera</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={s.cancelBtn} onPress={onBack}>
-          <Text style={s.cancelText}>Kembali</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
 
   if (busy && !resolution) {
     return (
@@ -274,11 +241,11 @@ export default function ScanScreen({
 
   return (
     <View style={s.cameraContainer}>
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={scanned ? undefined : onBarcodeScanned}
+      <QrScannerView
+        enabled={!scanned && !busy}
+        onDetected={(data) => {
+          void onBarcodeScanned({ data });
+        }}
       />
 
       <View style={s.overlay}>

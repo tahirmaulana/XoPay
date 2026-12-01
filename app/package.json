@@ -12,6 +12,7 @@
   "dependencies": {
     "@expo/metro-runtime": "~3.2.3",
     "@types/react": "~18.2.79",
+    "@zxing/browser": "^0.2.1",
     "expo": "~51.0.28",
     "expo-camera": "~15.0.16",
     "expo-secure-store": "~13.0.2",
