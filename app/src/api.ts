@@ -2,7 +2,10 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 export const BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:3000';
+  process.env.EXPO_PUBLIC_API_URL ||
+  (Platform.OS === 'web'
+    ? '/api'
+    : 'http://127.0.0.1:3000/api');
 
 const TOKEN_KEY = 'xopay_token';
 

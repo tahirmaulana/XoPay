@@ -2,6 +2,8 @@ import { compare } from 'bcryptjs';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { createToken, requireAuth } from './auth';
 import { config } from './config';
@@ -140,7 +142,7 @@ app.use(
 );
 app.use(express.json({ limit: '32kb' }));
 
-app.get('/', (_request, response) => {
+app.get('/api', (_request, response) => {
   response.json({
     ok: true,
     name: 'XoPay',
@@ -148,7 +150,7 @@ app.get('/', (_request, response) => {
   });
 });
 
-app.get('/health', async (_request, response, next) => {
+app.get('/api/health', async (_request, response, next) => {
   try {
     await query('SELECT 1');
     response.json({ ok: true, database: 'connected' });
@@ -157,7 +159,7 @@ app.get('/health', async (_request, response, next) => {
   }
 });
 
-app.post('/auth/login', async (request, response, next) => {
+app.post('/api/auth/login', async (request, response, next) => {
   try {
     const input = parseBody(loginSchema, request.body);
 
@@ -207,7 +209,7 @@ app.post('/auth/login', async (request, response, next) => {
   }
 });
 
-app.get('/me', requireAuth, async (request: AuthenticatedRequest, response, next) => {
+app.get('/api/me', requireAuth, async (request: AuthenticatedRequest, response, next) => {
   try {
     const auth = requireRequestAuth(request);
     const wallet = await getActiveWalletByUserId(auth.userId);
@@ -223,7 +225,7 @@ app.get('/me', requireAuth, async (request: AuthenticatedRequest, response, next
 });
 
 app.post(
-  '/me/qr',
+  '/api/me/qr',
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -288,7 +290,7 @@ app.post(
 );
 
 app.post(
-  '/qr/resolve',
+  '/api/qr/resolve',
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -366,7 +368,7 @@ app.post(
 );
 
 app.post(
-  '/payments',
+  '/api/payments',
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -598,7 +600,7 @@ app.post(
 );
 
 app.get(
-  '/transactions',
+  '/api/transactions',
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -669,8 +671,30 @@ app.get(
   }
 );
 
-app.use((_request, response) => {
-  response.status(404).json({ error: 'Endpoint tidak ditemukan' });
+const webDistPath = path.resolve(process.cwd(), 'public');
+const webIndexPath = path.join(webDistPath, 'index.html');
+
+app.use(express.static(webDistPath));
+
+app.get('*', (request, response) => {
+  if (
+    request.path === '/api' ||
+    request.path.startsWith('/api/')
+  ) {
+    response.status(404).json({
+      error: 'Endpoint tidak ditemukan'
+    });
+    return;
+  }
+
+  if (!fs.existsSync(webIndexPath)) {
+    response.status(404).json({
+      error: 'XoPay Web belum tersedia'
+    });
+    return;
+  }
+
+  response.sendFile(webIndexPath);
 });
 
 app.use(
