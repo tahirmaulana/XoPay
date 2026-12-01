@@ -33,6 +33,7 @@ export default function ScanScreen({
   const [rawQr, setRawQr] = useState<string | null>(null);
   const [amountInput, setAmountInput] = useState('');
   const [pin, setPin] = useState('');
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const resetScan = () => {
@@ -41,6 +42,7 @@ export default function ScanScreen({
     setRawQr(null);
     setAmountInput('');
     setPin('');
+    setPaymentError(null);
   };
 
   const onBarcodeScanned = async ({ data }: { data: string }) => {
@@ -110,6 +112,7 @@ export default function ScanScreen({
       return;
     }
 
+    setPaymentError(null);
     setBusy(true);
 
     try {
@@ -127,11 +130,13 @@ export default function ScanScreen({
 
       onDone();
     } catch (error: any) {
-      Alert.alert(
-        'Pembayaran gagal',
-        error?.message ?? 'Pembayaran tidak dapat diproses.'
-      );
-      resetScan();
+      const message =
+        error?.message ?? 'Pembayaran tidak dapat diproses.';
+
+      setPaymentError(message);
+      setPin('');
+
+      Alert.alert('Pembayaran gagal', message);
     } finally {
       setBusy(false);
     }
@@ -214,6 +219,14 @@ export default function ScanScreen({
           <Text style={s.pinHelper}>
             PIN diverifikasi oleh backend sebelum saldo dipindahkan.
           </Text>
+
+          {paymentError ? (
+            <View style={s.paymentErrorBox}>
+              <Text style={s.paymentErrorText}>
+                {paymentError}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <TouchableOpacity
@@ -377,6 +390,20 @@ const s = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     marginTop: 8,
+  },
+  paymentErrorBox: {
+    marginTop: 14,
+    padding: 12,
+    backgroundColor: '#fff1f1',
+    borderWidth: 1,
+    borderColor: '#d64545',
+    borderRadius: 8,
+  },
+  paymentErrorText: {
+    color: '#a11',
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
   },
   btn: {
     minHeight: 54,
