@@ -488,8 +488,8 @@ app.post(
             UPDATE wallets
             SET
               balance = CASE
-                WHEN id = $1 THEN $3
-                WHEN id = $2 THEN $4
+                WHEN id = $1 THEN $3::BIGINT
+                WHEN id = $2 THEN $4::BIGINT
               END,
               version = version + 1,
               updated_at = NOW()
