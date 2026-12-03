@@ -1,4 +1,4 @@
-import { compare } from 'bcryptjs';
+import { compare, hash } from 'bcryptjs';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +9,11 @@ import { createToken, requireAuth } from './auth';
 import { config } from './config';
 import { pool, query, transaction } from './database';
 import { createQr, verifyQr } from './qr';
+import {
+  createGoogleOnboardingToken,
+  verifyGoogleCredential,
+  verifyGoogleOnboardingToken,
+} from './google-auth';
 import { initializeSchema, seedFixtures } from './schema';
 import type { AuthenticatedRequest } from './types';
 
@@ -55,6 +60,50 @@ const loginSchema = z.object({
     .string()
     .regex(/^\d{8}$/, 'Password harus terdiri dari 8 digit')
 });
+
+const googleCredentialSchema = z.object({
+  credential: z.string().min(1, 'Google credential wajib diisi')
+});
+
+const completeGoogleOnboardingSchema = z
+  .object({
+    onboardingToken: z.string().min(1),
+    username: z
+      .string()
+      .trim()
+      .regex(
+        /^[a-z0-9_]{3,32}$/,
+        'Username harus 3-32 karakter: huruf kecil, angka, atau underscore'
+      )
+      .transform((value) => value.toLowerCase()),
+    password: z
+      .string()
+      .regex(
+        /^\d{8}$/,
+        'Password harus terdiri dari 8 digit'
+      ),
+    pin: z
+      .string()
+      .regex(/^\d{8}$/, 'PIN harus terdiri dari 8 digit'),
+    confirmPin: z.string().regex(/^\d{8}$/)
+  })
+  .superRefine((value, context) => {
+    if (value.pin !== value.confirmPin) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['confirmPin'],
+        message: 'Konfirmasi PIN tidak sama'
+      });
+    }
+
+    if (value.password === value.pin) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['pin'],
+        message: 'Password dan PIN transaksi harus berbeda'
+      });
+    }
+  });
 
 const createQrSchema = z.object({
   amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
@@ -208,6 +257,297 @@ app.post('/api/auth/login', async (request, response, next) => {
     next(error);
   }
 });
+
+app.get('/api/config/public', (_request, response) => {
+  response.json({
+    googleClientId: config.GOOGLE_CLIENT_ID
+  });
+});
+
+app.post('/api/auth/google', async (request, response, next) => {
+  try {
+    const input = parseBody(
+      googleCredentialSchema,
+      request.body
+    );
+
+    let identity;
+
+    try {
+      identity = await verifyGoogleCredential(input.credential);
+    } catch {
+      throw new HttpError(
+        401,
+        'Google credential tidak valid atau kedaluwarsa'
+      );
+    }
+
+    const result = await query<WalletRow>(
+      `
+        SELECT
+          u.id AS user_id,
+          w.id AS wallet_id,
+          u.username,
+          u.display_name,
+          u.password_hash,
+          u.pin_hash,
+          u.status,
+          w.balance::TEXT,
+          w.currency
+        FROM user_identities ui
+        JOIN users u ON u.id = ui.user_id
+        JOIN wallets w
+          ON w.user_id = u.id
+         AND w.currency = 'IDR'
+        WHERE
+          ui.provider = 'GOOGLE'
+          AND ui.provider_subject = $1
+        LIMIT 1
+      `,
+      [identity.subject]
+    );
+
+    const wallet = result.rows[0];
+
+    if (wallet) {
+      if (wallet.status !== 'ACTIVE') {
+        throw new HttpError(403, 'Akun XoPay tidak aktif');
+      }
+
+      const token = createToken({
+        userId: wallet.user_id,
+        walletId: wallet.wallet_id,
+        username: wallet.username,
+        displayName: wallet.display_name
+      });
+
+      response.json({
+        status: 'AUTHENTICATED',
+        token,
+        wallet: publicWallet(wallet)
+      });
+      return;
+    }
+
+    response.json({
+      status: 'ONBOARDING_REQUIRED',
+      onboardingToken:
+        createGoogleOnboardingToken(identity),
+      suggestedDisplayName: identity.displayName
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post(
+  '/api/auth/google/complete',
+  async (request, response, next) => {
+    try {
+      const input = parseBody(
+        completeGoogleOnboardingSchema,
+        request.body
+      );
+
+      let onboarding;
+
+      try {
+        onboarding = verifyGoogleOnboardingToken(
+          input.onboardingToken
+        );
+      } catch {
+        throw new HttpError(
+          401,
+          'Sesi onboarding tidak valid atau kedaluwarsa'
+        );
+      }
+
+      const passwordHash = await hash(input.password, 12);
+      const pinHash = await hash(input.pin, 12);
+
+      const wallet = await transaction(async (client) => {
+        const existingIdentity = await client.query(
+          `
+            SELECT user_id
+            FROM user_identities
+            WHERE
+              provider = 'GOOGLE'
+              AND provider_subject = $1
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [onboarding.googleSub]
+        );
+
+        if (existingIdentity.rowCount) {
+          throw new HttpError(
+            409,
+            'Akun Google sudah terhubung ke XoPay'
+          );
+        }
+
+        const usernameExists = await client.query(
+          `
+            SELECT 1
+            FROM users
+            WHERE LOWER(username) = LOWER($1)
+            LIMIT 1
+          `,
+          [input.username]
+        );
+
+        if (usernameExists.rowCount) {
+          throw new HttpError(
+            409,
+            'Username sudah digunakan'
+          );
+        }
+
+        const userResult = await client.query<{
+          id: string;
+          username: string;
+          display_name: string;
+          status: string;
+        }>(
+          `
+            INSERT INTO users (
+              username,
+              display_name,
+              password_hash,
+              pin_hash,
+              status
+            )
+            VALUES ($1, $2, $3, $4, 'ACTIVE')
+            RETURNING
+              id,
+              username,
+              display_name,
+              status
+          `,
+          [
+            input.username,
+            onboarding.displayName,
+            passwordHash,
+            pinHash
+          ]
+        );
+
+        const user = userResult.rows[0];
+
+        if (!user) {
+          throw new Error('User Google gagal dibuat');
+        }
+
+        await client.query(
+          `
+            INSERT INTO user_identities (
+              user_id,
+              provider,
+              provider_subject,
+              email,
+              email_verified
+            )
+            VALUES ($1, 'GOOGLE', $2, $3, TRUE)
+          `,
+          [
+            user.id,
+            onboarding.googleSub,
+            onboarding.email
+          ]
+        );
+
+        const initialBalance = 200_000;
+
+        const walletResult = await client.query<{
+          id: string;
+          balance: string;
+          currency: string;
+        }>(
+          `
+            INSERT INTO wallets (
+              user_id,
+              currency,
+              balance
+            )
+            VALUES ($1, 'IDR', $2)
+            RETURNING
+              id,
+              balance::TEXT,
+              currency
+          `,
+          [user.id, initialBalance]
+        );
+
+        const createdWallet = walletResult.rows[0];
+
+        if (!createdWallet) {
+          throw new Error('Wallet Google gagal dibuat');
+        }
+
+        await client.query(
+          `
+            INSERT INTO wallet_credits (
+              wallet_id,
+              credit_type,
+              reference_key,
+              amount,
+              balance_after
+            )
+            VALUES (
+              $1,
+              'GOOGLE_ONBOARDING',
+              $2,
+              $3::BIGINT,
+              $3::BIGINT
+            )
+          `,
+          [
+            createdWallet.id,
+            `google:${onboarding.googleSub}:onboarding`,
+            initialBalance
+          ]
+        );
+
+        return {
+          user_id: user.id,
+          wallet_id: createdWallet.id,
+          username: user.username,
+          display_name: user.display_name,
+          password_hash: passwordHash,
+          pin_hash: pinHash,
+          status: user.status,
+          balance: createdWallet.balance,
+          currency: createdWallet.currency
+        } satisfies WalletRow;
+      });
+
+      const token = createToken({
+        userId: wallet.user_id,
+        walletId: wallet.wallet_id,
+        username: wallet.username,
+        displayName: wallet.display_name
+      });
+
+      response.status(201).json({
+        status: 'AUTHENTICATED',
+        token,
+        wallet: publicWallet(wallet)
+      });
+    } catch (error: any) {
+      if (error?.code === '23505') {
+        next(
+          new HttpError(
+            409,
+            'Username atau akun Google sudah digunakan'
+          )
+        );
+        return;
+      }
+
+      next(error);
+    }
+  }
+);
 
 app.get('/api/me', requireAuth, async (request: AuthenticatedRequest, response, next) => {
   try {

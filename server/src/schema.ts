@@ -23,6 +23,26 @@ CREATE TABLE IF NOT EXISTS users (
 ALTER TABLE users
 ADD COLUMN IF NOT EXISTS password_hash TEXT;
 
+CREATE TABLE IF NOT EXISTS user_identities (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider VARCHAR(32) NOT NULL,
+  provider_subject TEXT NOT NULL,
+  email TEXT NOT NULL,
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT user_identities_provider_valid
+    CHECK (provider IN ('GOOGLE')),
+  CONSTRAINT user_identities_provider_subject_unique
+    UNIQUE (provider, provider_subject),
+  CONSTRAINT user_identities_user_provider_unique
+    UNIQUE (user_id, provider)
+);
+
+CREATE INDEX IF NOT EXISTS user_identities_user_idx
+ON user_identities(user_id);
+
 CREATE TABLE IF NOT EXISTS wallets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -35,6 +55,25 @@ CREATE TABLE IF NOT EXISTS wallets (
   CONSTRAINT wallets_currency_idr CHECK (currency = 'IDR'),
   CONSTRAINT wallets_balance_non_negative CHECK (balance >= 0)
 );
+
+CREATE TABLE IF NOT EXISTS wallet_credits (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
+  credit_type VARCHAR(32) NOT NULL,
+  reference_key TEXT NOT NULL UNIQUE,
+  amount BIGINT NOT NULL,
+  balance_after BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT wallet_credits_type_valid
+    CHECK (credit_type IN ('GOOGLE_ONBOARDING')),
+  CONSTRAINT wallet_credits_amount_positive
+    CHECK (amount > 0),
+  CONSTRAINT wallet_credits_balance_nonnegative
+    CHECK (balance_after >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS wallet_credits_wallet_idx
+ON wallet_credits(wallet_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS payment_intents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

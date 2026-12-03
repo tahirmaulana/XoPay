@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,15 +10,74 @@ import {
   Image,
 } from 'react-native';
 import { api, setToken, type Wallet } from '../api';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 
 export default function LoginScreen({
   onLogin,
+  onGoogleOnboarding,
 }: {
   onLogin: (wallet: Wallet) => void;
+  onGoogleOnboarding: (input: {
+    onboardingToken: string;
+    suggestedDisplayName: string;
+  }) => void;
 }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [googleClientId, setGoogleClientId] =
+    useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    api.publicConfig()
+      .then((result) => {
+        if (active) {
+          setGoogleClientId(result.googleClientId);
+        }
+      })
+      .catch((error) => {
+        console.error(
+          'Public config gagal dimuat:',
+          error
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const submitGoogleCredential = async (
+    credential: string
+  ) => {
+    setBusy(true);
+
+    try {
+      const result = await api.googleAuth(credential);
+
+      if (result.status === 'AUTHENTICATED') {
+        await setToken(result.token);
+        onLogin(result.wallet);
+        return;
+      }
+
+      onGoogleOnboarding({
+        onboardingToken: result.onboardingToken,
+        suggestedDisplayName:
+          result.suggestedDisplayName,
+      });
+    } catch (error: any) {
+      Alert.alert(
+        'Google Sign-In gagal',
+        error?.message ??
+          'Akun Google tidak dapat diverifikasi.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async () => {
     const normalizedUsername = username.trim().toLowerCase();
@@ -67,6 +126,27 @@ export default function LoginScreen({
       </View>
 
       <Text style={s.subtitle}>XoPay Dummy Payment</Text>
+
+      {googleClientId ? (
+        <>
+          <GoogleSignInButton
+            clientId={googleClientId}
+            disabled={busy}
+            onCredential={(credential) => {
+              void submitGoogleCredential(credential);
+            }}
+            onError={(message) => {
+              Alert.alert('Google Sign-In gagal', message);
+            }}
+          />
+
+          <View style={s.dividerRow}>
+            <View style={s.dividerLine} />
+            <Text style={s.dividerText}>atau</Text>
+            <View style={s.dividerLine} />
+          </View>
+        </>
+      ) : null}
 
       <Text style={s.label}>Username</Text>
       <TextInput
@@ -138,6 +218,22 @@ const s = StyleSheet.create({
     color: '#666',
     marginTop: 4,
     marginBottom: 40,
+  },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 24,
+    marginBottom: 4,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#ddd',
+  },
+  dividerText: {
+    color: '#888',
+    fontSize: 12,
+    marginHorizontal: 12,
   },
   label: {
     color: '#555',

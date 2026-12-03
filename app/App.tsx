@@ -6,6 +6,7 @@ import HomeScreen from './src/screens/HomeScreen';
 import MyQrScreen from './src/screens/MyQrScreen';
 import ScanScreen from './src/screens/ScanScreen';
 import PaymentRequestScreen from './src/screens/PaymentRequestScreen';
+import GoogleOnboardingScreen from './src/screens/GoogleOnboardingScreen';
 
 type Screen = 'home' | 'myqr' | 'scan' | 'request';
 type Wallet = {
@@ -21,6 +22,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [screen, setScreen] = useState<Screen>('home');
+  const [googleOnboarding, setGoogleOnboarding] = useState<{
+    onboardingToken: string;
+    suggestedDisplayName: string;
+  } | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -56,7 +61,32 @@ export default function App() {
     );
   }
 
-  if (!wallet) return <LoginScreen onLogin={handleLogin} />;
+  if (!wallet && googleOnboarding) {
+    return (
+      <GoogleOnboardingScreen
+        onboardingToken={
+          googleOnboarding.onboardingToken
+        }
+        suggestedDisplayName={
+          googleOnboarding.suggestedDisplayName
+        }
+        onComplete={(createdWallet) => {
+          setGoogleOnboarding(null);
+          handleLogin(createdWallet);
+        }}
+        onCancel={() => setGoogleOnboarding(null)}
+      />
+    );
+  }
+
+  if (!wallet) {
+    return (
+      <LoginScreen
+        onLogin={handleLogin}
+        onGoogleOnboarding={setGoogleOnboarding}
+      />
+    );
+  }
 
   if (screen === 'myqr') {
     return <MyQrScreen wallet={wallet} onBack={() => setScreen('home')} />;

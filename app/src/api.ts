@@ -94,7 +94,48 @@ export interface PaymentIntentResolution {
   };
 }
 
+export interface PublicConfig {
+  googleClientId: string;
+}
+
+export type GoogleAuthResult =
+  | {
+      status: 'AUTHENTICATED';
+      token: string;
+      wallet: Wallet;
+    }
+  | {
+      status: 'ONBOARDING_REQUIRED';
+      onboardingToken: string;
+      suggestedDisplayName: string;
+    };
+
 export const api = {
+  publicConfig: () =>
+    request<PublicConfig>('/config/public'),
+
+  googleAuth: (credential: string) =>
+    request<GoogleAuthResult>('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential })
+    }),
+
+  completeGoogleOnboarding: (input: {
+    onboardingToken: string;
+    username: string;
+    password: string;
+    pin: string;
+    confirmPin: string;
+  }) =>
+    request<{
+      status: 'AUTHENTICATED';
+      token: string;
+      wallet: Wallet;
+    }>('/auth/google/complete', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    }),
+
   login: (username: string, password: string) =>
     request<{ token: string; wallet: Wallet }>('/auth/login', {
       method: 'POST',
