@@ -143,7 +143,7 @@ export default function GoogleOnboardingScreen({
               value.replace(/\D/g, '').slice(0, 8)
             )
           }
-          placeholder="8 digit password"
+          placeholder="8 digit (0-9 only)"
           placeholderTextColor="#999"
           keyboardType="number-pad"
           secureTextEntry
@@ -158,7 +158,7 @@ export default function GoogleOnboardingScreen({
           onChangeText={(value) =>
             setPin(value.replace(/\D/g, '').slice(0, 8))
           }
-          placeholder="8 digit PIN"
+          placeholder="8 digit (0-9 only)"
           placeholderTextColor="#999"
           keyboardType="number-pad"
           secureTextEntry
@@ -175,7 +175,7 @@ export default function GoogleOnboardingScreen({
               value.replace(/\D/g, '').slice(0, 8)
             )
           }
-          placeholder="Ulangi PIN transaksi"
+          placeholder="8 digit (0-9 only)"
           placeholderTextColor="#999"
           keyboardType="number-pad"
           secureTextEntry
