@@ -13,7 +13,10 @@
       "bundleIdentifier": "com.xopay.app"
     },
     "android": {
-      "package": "com.xopay.app"
+      "package": "com.xopay.app",
+      "permissions": [
+        "android.permission.NFC"
+      ]
     },
     "plugins": [
       [
@@ -21,7 +24,8 @@
         {
           "cameraPermission": "Izinkan XoPay mengakses kamera untuk scan QR."
         }
-      ]
+      ],
+      "react-native-nfc-manager"
     ],
     "web": {
       "favicon": "./src/assets/xopay-favicon-rounded.png"

@@ -12,6 +12,19 @@ import {
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { api, type Wallet } from '../api';
+import { readNfcCardIdentifier } from '../nfc';
+
+interface TapCardSession {
+  paymentIntentId: string;
+  cardIdentifier: string;
+  payer: {
+    username: string;
+    displayName: string;
+  };
+  amount: number;
+  availableBalance: number;
+  expiresAt: string;
+}
 
 const fmt = (value: number) =>
   `Rp ${value.toLocaleString('id-ID')}`;
@@ -28,6 +41,9 @@ export default function PaymentRequestScreen({
   const [qr, setQr] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tapSession, setTapSession] =
+    useState<TapCardSession | null>(null);
+  const [tapPin, setTapPin] = useState('');
 
   const parseAmount = (): number | null => {
     const parsedAmount = Number.parseInt(
@@ -96,26 +112,134 @@ export default function PaymentRequestScreen({
     }
 
     setBusy(true);
+    setTapPin('');
 
     try {
-      const result =
+      const intentResult =
         await api.createTapCardIntent(parsedAmount);
 
-      Alert.alert(
-        'Tagihan Tap Card dibuat',
-        `Tagihan Rp ${result.paymentIntent.amount.toLocaleString(
-          'id-ID'
-        )} siap menerima kartu pembayar.`
-      );
+      if (
+        intentResult.paymentIntent.amount !==
+          parsedAmount ||
+        intentResult.paymentIntent.channel !==
+          'TAP_CARD'
+      ) {
+        throw new Error(
+          'Payment intent Tap Card tidak valid.'
+        );
+      }
+
+      const nfcCard =
+        await readNfcCardIdentifier();
+
+      const preflight = await api.tapCardPreflight({
+        paymentIntentId:
+          intentResult.paymentIntent.id,
+        cardIdentifier:
+          nfcCard.cardIdentifier,
+      });
+
+      if (
+        preflight.ready !== true ||
+        preflight.amount !== parsedAmount
+      ) {
+        throw new Error(
+          'Preflight Tap Card tidak sesuai dengan tagihan.'
+        );
+      }
+
+      setTapSession({
+        paymentIntentId:
+          intentResult.paymentIntent.id,
+        cardIdentifier:
+          nfcCard.cardIdentifier,
+        payer: preflight.payer,
+        amount: preflight.amount,
+        availableBalance:
+          preflight.availableBalance,
+        expiresAt:
+          intentResult.paymentIntent.expiresAt,
+      });
     } catch (error: any) {
       Alert.alert(
-        'Gagal membuat tagihan Tap Card',
+        'Tagihan Tap Card gagal',
         error?.message ??
-          'Tagihan Tap Card tidak dapat dibuat.'
+          'Kartu pembayar tidak dapat diproses.'
       );
     } finally {
       setBusy(false);
     }
+  };
+
+  const submitTapCardPayment = async () => {
+    if (!tapSession || busy) {
+      return;
+    }
+
+    if (!/^\d{8}$/.test(tapPin)) {
+      Alert.alert(
+        'PIN tidak valid',
+        'Masukkan PIN XoPay 8 digit milik pembayar.'
+      );
+      return;
+    }
+
+    setBusy(true);
+
+    try {
+      const result = await api.payByTapCard({
+        paymentIntentId:
+          tapSession.paymentIntentId,
+        cardIdentifier:
+          tapSession.cardIdentifier,
+        pin: tapPin,
+      });
+
+      if (
+        result.ok !== true ||
+        result.transaction.status !== 'COMPLETED' ||
+        result.transaction.amount !== tapSession.amount
+      ) {
+        throw new Error(
+          'Hasil transaksi Tap Card tidak valid.'
+        );
+      }
+
+      const transactionId =
+        result.transaction.id;
+
+      setTapPin('');
+      setTapSession(null);
+      setAmountInput('');
+
+      Alert.alert(
+        'Pembayaran berhasil',
+        `${fmt(
+          result.transaction.amount
+        )} diterima dari ${
+          result.payer.displayName
+        }.\n\nTransaksi: ${transactionId}`
+      );
+    } catch (error: any) {
+      setTapPin('');
+
+      Alert.alert(
+        'Pembayaran Tap Card gagal',
+        error?.message ??
+          'Pembayaran tidak dapat diproses.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelTapCardSession = () => {
+    if (busy) {
+      return;
+    }
+
+    setTapPin('');
+    setTapSession(null);
   };
 
   const resetRequest = () => {
@@ -124,6 +248,123 @@ export default function PaymentRequestScreen({
     setQr(null);
     setExpiresAt(null);
   };
+
+  if (tapSession) {
+    return (
+      <ScrollView
+        style={s.container}
+        contentContainerStyle={s.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={s.header}>
+          <TouchableOpacity
+            style={s.headerSide}
+            onPress={cancelTapCardSession}
+            disabled={busy}
+          >
+            <Text style={s.back}>← Batal</Text>
+          </TouchableOpacity>
+
+          <Text style={s.title}>Tap Card</Text>
+          <View style={s.headerSide} />
+        </View>
+
+        <Text style={s.status}>
+          Kartu pembayar berhasil dibaca
+        </Text>
+
+        <View style={s.tapSummaryCard}>
+          <Text style={s.tapSummaryLabel}>
+            Pembayar
+          </Text>
+          <Text style={s.displayName}>
+            {tapSession.payer.displayName}
+          </Text>
+          <Text style={s.username}>
+            @{tapSession.payer.username}
+          </Text>
+
+          <View style={s.tapDivider} />
+
+          <Text style={s.tapSummaryLabel}>
+            Nominal pembayaran
+          </Text>
+          <Text style={s.amount}>
+            {fmt(tapSession.amount)}
+          </Text>
+
+          <Text style={s.tapBalance}>
+            Saldo tersedia:{' '}
+            {fmt(tapSession.availableBalance)}
+          </Text>
+        </View>
+
+        <Text style={s.label}>
+          PIN XoPay pembayar
+        </Text>
+
+        <TextInput
+          style={s.pinInput}
+          value={tapPin}
+          onChangeText={(value) =>
+            setTapPin(
+              value.replace(/\D/g, '').slice(0, 8)
+            )
+          }
+          placeholder="8 digit PIN"
+          placeholderTextColor="#999"
+          keyboardType="number-pad"
+          secureTextEntry
+          maxLength={8}
+          editable={!busy}
+          returnKeyType="done"
+          onSubmitEditing={submitTapCardPayment}
+        />
+
+        <Text style={s.pinHelp}>
+          PIN dimasukkan oleh pemilik kartu untuk
+          mengotorisasi pembayaran ini.
+        </Text>
+
+        <TouchableOpacity
+          style={[
+            s.primaryBtn,
+            busy && s.disabled,
+          ]}
+          onPress={submitTapCardPayment}
+          disabled={busy}
+        >
+          {busy ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={s.primaryBtnText}>
+              Bayar {fmt(tapSession.amount)}
+            </Text>
+          )}
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            s.secondaryBtn,
+            busy && s.disabled,
+          ]}
+          onPress={cancelTapCardSession}
+          disabled={busy}
+        >
+          <Text style={s.secondaryBtnText}>
+            Batalkan Pembayaran
+          </Text>
+        </TouchableOpacity>
+
+        <Text style={s.expiry}>
+          Berlaku sampai{' '}
+          {new Date(
+            tapSession.expiresAt
+          ).toLocaleString('id-ID')}
+        </Text>
+      </ScrollView>
+    );
+  }
 
   if (qr && amount !== null) {
     return (
@@ -342,6 +583,50 @@ const s = StyleSheet.create({
     color: '#00B1D4',
     fontSize: 14,
     fontWeight: '700',
+    marginTop: 10,
+  },
+  tapSummaryCard: {
+    padding: 20,
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+    marginBottom: 24,
+  },
+  tapSummaryLabel: {
+    color: '#777',
+    textAlign: 'center',
+    fontSize: 13,
+    marginBottom: 6,
+  },
+  tapDivider: {
+    height: 1,
+    backgroundColor: '#e5e5e5',
+    marginVertical: 20,
+  },
+  tapBalance: {
+    color: '#666',
+    textAlign: 'center',
+    fontSize: 13,
+    marginTop: 10,
+  },
+  pinInput: {
+    minHeight: 56,
+    paddingHorizontal: 16,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#d8d8d8',
+    borderRadius: 10,
+    color: '#111',
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: 8,
+    textAlign: 'center',
+  },
+  pinHelp: {
+    color: '#777',
+    fontSize: 12,
+    lineHeight: 18,
     marginTop: 10,
   },
   primaryBtn: {

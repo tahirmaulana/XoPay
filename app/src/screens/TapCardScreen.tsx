@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { api } from '../api';
+import { readNfcCardIdentifier } from '../nfc';
 
 interface TapCard {
   id: string;
@@ -72,11 +73,32 @@ export default function TapCardScreen({
     }
   };
 
-  const showNativeBlocker = () => {
-    Alert.alert(
-      'Memerlukan aplikasi Android',
-      'Pendaftaran Tap Card memerlukan aplikasi XoPay Android pada perangkat berfitur NFC.'
-    );
+  const registerCard = async () => {
+    setBusy(true);
+
+    try {
+      const nfcCard =
+        await readNfcCardIdentifier();
+
+      const result = await api.registerTapCard(
+        nfcCard.cardIdentifier
+      );
+
+      setCard(result.card);
+
+      Alert.alert(
+        'Tap Card terdaftar',
+        `Kartu NFC •••• ${result.card.last4} berhasil dihubungkan ke akun XoPay.`
+      );
+    } catch (error: any) {
+      Alert.alert(
+        'Registrasi Tap Card gagal',
+        error?.message ??
+          'Kartu NFC tidak dapat didaftarkan.'
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -147,6 +169,7 @@ export default function TapCardScreen({
             <TouchableOpacity
               style={s.dangerButton}
               onPress={deactivate}
+              disabled={busy}
             >
               <Text style={s.dangerText}>
                 Nonaktifkan Kartu
@@ -155,7 +178,8 @@ export default function TapCardScreen({
           ) : (
             <TouchableOpacity
               style={s.primaryButton}
-              onPress={showNativeBlocker}
+              onPress={registerCard}
+            disabled={busy}
             >
               <Text style={s.primaryText}>
                 Daftarkan Kartu Baru
@@ -175,7 +199,7 @@ export default function TapCardScreen({
 
           <TouchableOpacity
             style={s.primaryButton}
-            onPress={showNativeBlocker}
+            onPress={registerCard}
           >
             <Text style={s.primaryText}>
               Daftarkan Kartu
