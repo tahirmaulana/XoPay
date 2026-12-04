@@ -11,6 +11,9 @@ import {
 } from 'react-native';
 import { api } from '../api';
 import { readNfcCardIdentifier } from '../nfc';
+import TapCardFlowModal, {
+  type TapCardModalData,
+} from '../components/TapCardFlowModal';
 
 interface TapCard {
   id: string;
@@ -30,6 +33,8 @@ export default function TapCardScreen({
     null
   );
   const [busy, setBusy] = useState(true);
+  const [registrationModal, setRegistrationModal] =
+    useState<TapCardModalData | null>(null);
 
   const load = async () => {
     setBusy(true);
@@ -74,35 +79,87 @@ export default function TapCardScreen({
   };
 
   const registerCard = async () => {
+    if (busy) {
+      return;
+    }
+
     setBusy(true);
+    setRegistrationModal({
+      phase: 'loading',
+      title: 'Tempelkan Kartu Anda',
+      message:
+        'Tempelkan kartu NFC ke bagian belakang ponsel dan tahan sampai proses selesai.',
+    });
 
     try {
       const nfcCard =
         await readNfcCardIdentifier();
+
+      setRegistrationModal({
+        phase: 'loading',
+        title: 'Memproses Tap Card',
+        message:
+          'Kartu ditemukan. XoPay sedang menghubungkan kartu ke akun Anda.',
+      });
 
       const result = await api.registerTapCard(
         nfcCard.cardIdentifier
       );
 
       setCard(result.card);
-
-      Alert.alert(
-        'Tap Card terdaftar',
-        `Kartu NFC •••• ${result.card.last4} berhasil dihubungkan ke akun XoPay.`
-      );
+      setRegistrationModal({
+        phase: 'success',
+        title: 'Registrasi Tap Card Berhasil',
+        message:
+          `Kartu •••• ${result.card.last4} telah aktif dan siap digunakan.`,
+      });
     } catch (error: any) {
-      Alert.alert(
-        'Registrasi Tap Card gagal',
-        error?.message ??
-          'Kartu NFC tidak dapat didaftarkan.'
-      );
+      setRegistrationModal({
+        phase: 'error',
+        title: 'Registrasi Tap Card Gagal',
+        message:
+          error?.message ??
+          'Kartu NFC tidak dapat didaftarkan.',
+      });
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <ScrollView
+    <>
+      <TapCardFlowModal
+        visible={registrationModal !== null}
+        data={registrationModal}
+        primaryLabel={
+          registrationModal?.phase === 'success'
+            ? 'Kembali ke Dashboard'
+            : registrationModal?.phase === 'error'
+              ? 'Tutup'
+              : undefined
+        }
+        secondaryLabel={
+          registrationModal?.phase === 'error'
+            ? 'Coba Lagi'
+            : undefined
+        }
+        onPrimary={() => {
+          const success =
+            registrationModal?.phase === 'success';
+
+          setRegistrationModal(null);
+
+          if (success) {
+            onBack();
+          }
+        }}
+        onSecondary={() => {
+          setRegistrationModal(null);
+          void registerCard();
+        }}
+      />
+
+      <ScrollView
       style={s.container}
       contentContainerStyle={s.content}
     >
@@ -219,7 +276,8 @@ export default function TapCardScreen({
           </Text>
         </View>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+    </>
   );
 }
 

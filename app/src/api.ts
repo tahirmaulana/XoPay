@@ -9,6 +9,17 @@ export const BASE_URL =
 
 const TOKEN_KEY = 'xopay_token';
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly data: Record<string, unknown> | null
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export async function getToken(): Promise<string | null> {
   try {
     if (Platform.OS === 'web') {
@@ -67,7 +78,13 @@ async function request<T>(
         ? data.error
         : `HTTP ${response.status}`;
 
-    throw new Error(message);
+    throw new ApiError(
+      message,
+      response.status,
+      data && typeof data === 'object'
+        ? data as Record<string, unknown>
+        : null
+    );
   }
 
   return data as T;

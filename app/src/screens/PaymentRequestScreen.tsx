@@ -11,7 +11,14 @@ import {
   Platform,
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
-import { api, type Wallet } from '../api';
+import {
+  api,
+  ApiError,
+  type Wallet,
+} from '../api';
+import TapCardFlowModal, {
+  type TapCardModalData,
+} from '../components/TapCardFlowModal';
 import { readNfcCardIdentifier } from '../nfc';
 
 interface TapCardSession {
@@ -44,6 +51,8 @@ export default function PaymentRequestScreen({
   const [tapSession, setTapSession] =
     useState<TapCardSession | null>(null);
   const [tapPin, setTapPin] = useState('');
+  const [tapFlowModal, setTapFlowModal] =
+    useState<TapCardModalData | null>(null);
 
   const parseAmount = (): number | null => {
     const parsedAmount = Number.parseInt(
@@ -113,6 +122,12 @@ export default function PaymentRequestScreen({
 
     setBusy(true);
     setTapPin('');
+    setTapFlowModal({
+      phase: 'loading',
+      title: 'Tempelkan Tap Card',
+      message:
+        'Tempelkan kartu pembayar ke bagian belakang ponsel dan tahan sampai terbaca.',
+    });
 
     try {
       const intentResult =
@@ -132,6 +147,13 @@ export default function PaymentRequestScreen({
       const nfcCard =
         await readNfcCardIdentifier();
 
+      setTapFlowModal({
+        phase: 'loading',
+        title: 'Memproses Kartu',
+        message:
+          'Kartu ditemukan. XoPay sedang memeriksa identitas dan saldo pembayar.',
+      });
+
       const preflight = await api.tapCardPreflight({
         paymentIntentId:
           intentResult.paymentIntent.id,
@@ -148,6 +170,8 @@ export default function PaymentRequestScreen({
         );
       }
 
+      setTapFlowModal(null);
+
       setTapSession({
         paymentIntentId:
           intentResult.paymentIntent.id,
@@ -161,11 +185,95 @@ export default function PaymentRequestScreen({
           intentResult.paymentIntent.expiresAt,
       });
     } catch (error: any) {
-      Alert.alert(
-        'Tagihan Tap Card gagal',
+      const message =
         error?.message ??
-          'Kartu pembayar tidak dapat diproses.'
-      );
+        'Kartu pembayar tidak dapat diproses.';
+
+      const data =
+        error instanceof ApiError
+          ? error.data
+          : null;
+
+      const availableBalance =
+        typeof data?.availableBalance === 'number'
+          ? data.availableBalance
+          : null;
+
+      const amountDue =
+        typeof data?.amount === 'number'
+          ? data.amount
+          : parsedAmount;
+
+      const shortfall =
+        typeof data?.shortfall === 'number'
+          ? data.shortfall
+          : availableBalance !== null
+            ? Math.max(
+                amountDue - availableBalance,
+                0
+              )
+            : null;
+
+      if (
+        message.toLowerCase().includes(
+          'belum terdaftar'
+        ) ||
+        message.toLowerCase().includes(
+          'tidak ditemukan'
+        )
+      ) {
+        setTapFlowModal({
+          phase: 'error',
+          title: 'Kartu Tidak Dikenal',
+          message:
+            'Tap Card belum terhubung ke akun XoPay.',
+        });
+      } else if (
+        message.toLowerCase().includes(
+          'tidak mencukupi'
+        )
+      ) {
+        setTapFlowModal({
+          phase: 'error',
+          title: 'Saldo Tidak Mencukupi',
+          message:
+            'Pembayaran tidak dapat dilanjutkan.',
+          details: [
+            {
+              label: 'Nominal',
+              value: fmt(amountDue),
+            },
+            ...(availableBalance !== null
+              ? [{
+                  label: 'Saldo tersedia',
+                  value: fmt(availableBalance),
+                }]
+              : []),
+            ...(shortfall !== null
+              ? [{
+                  label: 'Kekurangan',
+                  value: fmt(shortfall),
+                }]
+              : []),
+          ],
+        });
+      } else if (
+        message.toLowerCase().includes(
+          'tidak aktif'
+        )
+      ) {
+        setTapFlowModal({
+          phase: 'error',
+          title: 'Kartu Tidak Aktif',
+          message,
+        });
+      } else {
+        setTapFlowModal({
+          phase: 'error',
+          title: 'Pembacaan Tap Card Gagal',
+          message,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -185,6 +293,12 @@ export default function PaymentRequestScreen({
     }
 
     setBusy(true);
+    setTapFlowModal({
+      phase: 'loading',
+      title: 'Memproses Pembayaran',
+      message:
+        'XoPay sedang memverifikasi PIN dan memindahkan saldo.',
+    });
 
     try {
       const result = await api.payByTapCard({
@@ -205,29 +319,41 @@ export default function PaymentRequestScreen({
         );
       }
 
-      const transactionId =
-        result.transaction.id;
-
       setTapPin('');
       setTapSession(null);
       setAmountInput('');
 
-      Alert.alert(
-        'Pembayaran berhasil',
-        `${fmt(
-          result.transaction.amount
-        )} diterima dari ${
-          result.payer.displayName
-        }.\n\nTransaksi: ${transactionId}`
-      );
+      setTapFlowModal({
+        phase: 'success',
+        title: 'Pembayaran Diterima',
+        message:
+          `${fmt(
+            result.transaction.amount
+          )} diterima dari ${
+            result.payer.displayName
+          }.`,
+        details: [
+          {
+            label: 'Pembayar',
+            value:
+              `${result.payer.displayName} (@${result.payer.username})`,
+          },
+          {
+            label: 'Transaksi',
+            value: result.transaction.id,
+          },
+        ],
+      });
     } catch (error: any) {
       setTapPin('');
 
-      Alert.alert(
-        'Pembayaran Tap Card gagal',
-        error?.message ??
-          'Pembayaran tidak dapat diproses.'
-      );
+      setTapFlowModal({
+        phase: 'error',
+        title: 'Pembayaran Gagal',
+        message:
+          error?.message ??
+          'Pembayaran tidak dapat diproses.',
+      });
     } finally {
       setBusy(false);
     }
@@ -251,7 +377,30 @@ export default function PaymentRequestScreen({
 
   if (tapSession) {
     return (
-      <ScrollView
+      <>
+        <TapCardFlowModal
+          visible={tapFlowModal !== null}
+          data={tapFlowModal}
+          primaryLabel={
+            tapFlowModal?.phase === 'success'
+              ? 'Kembali ke Dashboard'
+              : tapFlowModal?.phase === 'error'
+                ? 'Tutup'
+                : undefined
+          }
+          onPrimary={() => {
+            const success =
+              tapFlowModal?.phase === 'success';
+
+            setTapFlowModal(null);
+
+            if (success) {
+              onBack();
+            }
+          }}
+        />
+
+        <ScrollView
         style={s.container}
         contentContainerStyle={s.content}
         keyboardShouldPersistTaps="handled"
@@ -362,7 +511,8 @@ export default function PaymentRequestScreen({
             tapSession.expiresAt
           ).toLocaleString('id-ID')}
         </Text>
-      </ScrollView>
+        </ScrollView>
+      </>
     );
   }
 
@@ -419,8 +569,31 @@ export default function PaymentRequestScreen({
   }
 
   return (
-    <ScrollView
-      style={s.container}
+    <>
+      <TapCardFlowModal
+        visible={tapFlowModal !== null}
+        data={tapFlowModal}
+        primaryLabel={
+          tapFlowModal?.phase === 'success'
+            ? 'Kembali ke Dashboard'
+            : tapFlowModal?.phase === 'error'
+              ? 'Tutup'
+              : undefined
+        }
+        onPrimary={() => {
+          const success =
+            tapFlowModal?.phase === 'success';
+
+          setTapFlowModal(null);
+
+          if (success) {
+            onBack();
+          }
+        }}
+      />
+
+      <ScrollView
+        style={s.container}
       contentContainerStyle={s.content}
       keyboardShouldPersistTaps="handled"
     >
@@ -495,7 +668,8 @@ export default function PaymentRequestScreen({
           Buat Tagihan Tap Card
         </Text>
       </TouchableOpacity>
-    </ScrollView>
+      </ScrollView>
+    </>
   );
 }
 

@@ -29,6 +29,9 @@
     ],
     "web": {
       "favicon": "./src/assets/xopay-favicon-rounded.png"
+    },
+    "splash": {
+      "backgroundColor": "#ffffff"
     }
   }
 }
