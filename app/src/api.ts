@@ -189,6 +189,98 @@ export const api = {
       )
     }),
 
+  myTapCard: () =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      } | null;
+    }>('/me/tap-card'),
+
+  registerTapCard: (cardIdentifier: string) =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      };
+    }>('/me/tap-card/register', {
+      method: 'POST',
+      body: JSON.stringify({ cardIdentifier }),
+    }),
+
+  deactivateTapCard: () =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      } | null;
+    }>('/me/tap-card/deactivate', {
+      method: 'POST',
+    }),
+
+  createTapCardIntent: (amount: number) =>
+    request<{
+      paymentIntent: {
+        id: string;
+        amount: number;
+        status: string;
+        channel: 'TAP_CARD';
+        expiresAt: string;
+      };
+    }>('/tap-card/intents', {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    }),
+
+  tapCardPreflight: (input: {
+    paymentIntentId: string;
+    cardIdentifier: string;
+  }) =>
+    request<{
+      ready: true;
+      payer: {
+        username: string;
+        displayName: string;
+      };
+      amount: number;
+      availableBalance: number;
+    }>('/tap-card/preflight', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  payByTapCard: (input: {
+    paymentIntentId: string;
+    cardIdentifier: string;
+    pin: string;
+  }) =>
+    request<{
+      ok: true;
+      transaction: {
+        id: string;
+        amount: number;
+        status: 'COMPLETED';
+        createdAt: string;
+      };
+      payer: Wallet;
+      payee: Wallet;
+    }>('/tap-card/payments', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   transactions: () =>
     request<{
       transactions: Array<{

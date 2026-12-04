@@ -75,11 +75,35 @@ CREATE TABLE IF NOT EXISTS wallet_credits (
 CREATE INDEX IF NOT EXISTS wallet_credits_wallet_idx
 ON wallet_credits(wallet_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS tap_cards (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  card_fingerprint TEXT NOT NULL UNIQUE,
+  card_last4 VARCHAR(4) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+  registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ,
+  deactivated_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT tap_cards_status_valid
+    CHECK (status IN ('ACTIVE', 'INACTIVE'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+tap_cards_one_active_per_user_idx
+ON tap_cards(user_id)
+WHERE status = 'ACTIVE';
+
+CREATE INDEX IF NOT EXISTS tap_cards_user_idx
+ON tap_cards(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS payment_intents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   payee_wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
   nonce UUID NOT NULL DEFAULT gen_random_uuid(),
   fixed_amount BIGINT,
+  channel VARCHAR(16) NOT NULL DEFAULT 'QR',
   status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
   expires_at TIMESTAMPTZ NOT NULL,
   paid_at TIMESTAMPTZ,
@@ -88,8 +112,38 @@ CREATE TABLE IF NOT EXISTS payment_intents (
   CONSTRAINT payment_intents_amount_positive
     CHECK (fixed_amount IS NULL OR fixed_amount > 0),
   CONSTRAINT payment_intents_status_valid
-    CHECK (status IN ('ACTIVE', 'PAID', 'EXPIRED', 'CANCELLED'))
+    CHECK (status IN ('ACTIVE', 'PAID', 'EXPIRED', 'CANCELLED')),
+  CONSTRAINT payment_intents_channel_valid
+  CHECK (channel IN ('QR', 'TAP_CARD'))
 );
+
+ALTER TABLE payment_intents
+ADD COLUMN IF NOT EXISTS channel VARCHAR(16);
+
+UPDATE payment_intents
+SET channel = 'QR'
+WHERE channel IS NULL;
+
+ALTER TABLE payment_intents
+ALTER COLUMN channel SET DEFAULT 'QR';
+
+ALTER TABLE payment_intents
+ALTER COLUMN channel SET NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'payment_intents_channel_valid'
+      AND conrelid = 'payment_intents'::regclass
+  ) THEN
+    ALTER TABLE payment_intents
+    ADD CONSTRAINT payment_intents_channel_valid
+    CHECK (channel IN ('QR', 'TAP_CARD'));
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

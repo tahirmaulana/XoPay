@@ -41,12 +41,14 @@ export default function HomeScreen({
   onMyQr,
   onScan,
   onRequestPayment,
+  onTapCard,
   onLogout,
 }: {
   wallet: Wallet;
   onMyQr: () => void;
   onScan: () => void;
   onRequestPayment: () => void;
+  onTapCard: () => void;
   onLogout: () => void;
 }) {
   const [currentWallet, setCurrentWallet] = useState(wallet);
@@ -188,6 +190,22 @@ export default function HomeScreen({
       </View>
 
       <TouchableOpacity
+        style={s.tapCardAction}
+        onPress={onTapCard}
+      >
+        <View>
+          <Text style={s.tapCardActionTitle}>
+            Tap Card Saya
+          </Text>
+          <Text style={s.tapCardActionDescription}>
+            Daftarkan dan kelola kartu NFC Anda
+          </Text>
+        </View>
+
+        <Text style={s.tapCardActionArrow}>→</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
         style={s.requestAction}
         onPress={onRequestPayment}
       >
@@ -325,6 +343,33 @@ const s = StyleSheet.create({
   },
   secondaryActionText: {
     color: '#00B1D4',
+    fontWeight: '700',
+  },
+  tapCardAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 20,
+    marginTop: 12,
+    padding: 16,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#00B1D4',
+    borderRadius: 12,
+  },
+  tapCardActionTitle: {
+    color: '#00B1D4',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  tapCardActionDescription: {
+    color: '#777',
+    fontSize: 12,
+    marginTop: 3,
+  },
+  tapCardActionArrow: {
+    color: '#00B1D4',
+    fontSize: 24,
     fontWeight: '700',
   },
   requestAction: {

@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   ScrollView,
+  Platform,
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { api, type Wallet } from '../api';
@@ -28,17 +29,30 @@ export default function PaymentRequestScreen({
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const createRequest = async () => {
+  const parseAmount = (): number | null => {
     const parsedAmount = Number.parseInt(
       amountInput.replace(/\D/g, ''),
       10
     );
 
-    if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) {
+    if (
+      !Number.isSafeInteger(parsedAmount) ||
+      parsedAmount <= 0
+    ) {
       Alert.alert(
         'Nominal tidak valid',
         'Masukkan nominal tagihan dalam Rupiah.'
       );
+      return null;
+    }
+
+    return parsedAmount;
+  };
+
+  const createRequest = async () => {
+    const parsedAmount = parseAmount();
+
+    if (parsedAmount === null) {
       return;
     }
 
@@ -60,6 +74,44 @@ export default function PaymentRequestScreen({
       Alert.alert(
         'Gagal membuat tagihan',
         error?.message ?? 'QR tagihan tidak dapat dibuat.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createTapCardRequest = async () => {
+    const parsedAmount = parseAmount();
+
+    if (parsedAmount === null) {
+      return;
+    }
+
+    if (Platform.OS === 'web') {
+      Alert.alert(
+        'Memerlukan aplikasi Android',
+        'Tagihan Tap Card memerlukan aplikasi XoPay Android pada perangkat berfitur NFC.'
+      );
+      return;
+    }
+
+    setBusy(true);
+
+    try {
+      const result =
+        await api.createTapCardIntent(parsedAmount);
+
+      Alert.alert(
+        'Tagihan Tap Card dibuat',
+        `Tagihan Rp ${result.paymentIntent.amount.toLocaleString(
+          'id-ID'
+        )} siap menerima kartu pembayar.`
+      );
+    } catch (error: any) {
+      Alert.alert(
+        'Gagal membuat tagihan Tap Card',
+        error?.message ??
+          'Tagihan Tap Card tidak dapat dibuat.'
       );
     } finally {
       setBusy(false);
@@ -186,8 +238,21 @@ export default function PaymentRequestScreen({
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <Text style={s.primaryBtnText}>Buat QR Tagihan</Text>
+          <Text style={s.primaryBtnText}>Buat Tagihan QR</Text>
         )}
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[
+          s.secondaryBtn,
+          busy && s.disabled,
+        ]}
+        onPress={createTapCardRequest}
+        disabled={busy}
+      >
+        <Text style={s.secondaryBtnText}>
+          Buat Tagihan Tap Card
+        </Text>
       </TouchableOpacity>
     </ScrollView>
   );
@@ -290,6 +355,22 @@ const s = StyleSheet.create({
   },
   primaryBtnText: {
     color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  secondaryBtn: {
+    minHeight: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+    marginTop: 12,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#00B1D4',
+    borderRadius: 10,
+  },
+  secondaryBtnText: {
+    color: '#00B1D4',
     fontSize: 16,
     fontWeight: '700',
   },

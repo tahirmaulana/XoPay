@@ -7,8 +7,14 @@ import MyQrScreen from './src/screens/MyQrScreen';
 import ScanScreen from './src/screens/ScanScreen';
 import PaymentRequestScreen from './src/screens/PaymentRequestScreen';
 import GoogleOnboardingScreen from './src/screens/GoogleOnboardingScreen';
+import TapCardScreen from './src/screens/TapCardScreen';
 
-type Screen = 'home' | 'myqr' | 'scan' | 'request';
+type Screen =
+  | 'home'
+  | 'myqr'
+  | 'scan'
+  | 'request'
+  | 'tap-card';
 type Wallet = {
   id: string;
   username: string;
@@ -108,12 +114,20 @@ export default function App() {
       />
     );
   }
+  if (screen === 'tap-card') {
+    return (
+      <TapCardScreen
+        onBack={() => setScreen('home')}
+      />
+    );
+  }
   return (
     <HomeScreen
       wallet={wallet}
       onMyQr={() => setScreen('myqr')}
       onScan={() => setScreen('scan')}
       onRequestPayment={() => setScreen('request')}
+      onTapCard={() => setScreen('tap-card')}
       onLogout={handleLogout}
     />
   );

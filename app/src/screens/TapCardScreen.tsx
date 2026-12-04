@@ -1,0 +1,341 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { api } from '../api';
+
+interface TapCard {
+  id: string;
+  last4: string;
+  status: 'ACTIVE' | 'INACTIVE';
+  registeredAt: string;
+  lastUsedAt: string | null;
+  deactivatedAt: string | null;
+}
+
+export default function TapCardScreen({
+  onBack,
+}: {
+  onBack: () => void;
+}) {
+  const [card, setCard] = useState<TapCard | null>(
+    null
+  );
+  const [busy, setBusy] = useState(true);
+
+  const load = async () => {
+    setBusy(true);
+
+    try {
+      const result = await api.myTapCard();
+      setCard(result.card);
+    } catch (error: any) {
+      Alert.alert(
+        'Gagal memuat Tap Card',
+        error?.message ??
+          'Status Tap Card tidak dapat dimuat.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const deactivate = async () => {
+    setBusy(true);
+
+    try {
+      const result = await api.deactivateTapCard();
+      setCard(result.card);
+      Alert.alert(
+        'Tap Card dinonaktifkan',
+        'Kartu tidak dapat digunakan untuk pembayaran.'
+      );
+    } catch (error: any) {
+      Alert.alert(
+        'Gagal menonaktifkan kartu',
+        error?.message ??
+          'Tap Card tidak dapat dinonaktifkan.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showNativeBlocker = () => {
+    Alert.alert(
+      'Memerlukan aplikasi Android',
+      'Pendaftaran Tap Card memerlukan aplikasi XoPay Android pada perangkat berfitur NFC.'
+    );
+  };
+
+  return (
+    <ScrollView
+      style={s.container}
+      contentContainerStyle={s.content}
+    >
+      <View style={s.header}>
+        <TouchableOpacity onPress={onBack}>
+          <Text style={s.back}>← Kembali</Text>
+        </TouchableOpacity>
+
+        <Text style={s.title}>Tap Card Saya</Text>
+        <View style={s.headerSpacer} />
+      </View>
+
+      <Text style={s.heading}>Kartu pembayaran</Text>
+      <Text style={s.description}>
+        Hubungkan satu NFC tag ke akun XoPay untuk
+        digunakan saat membayar pada ponsel penerima.
+      </Text>
+
+      {busy ? (
+        <ActivityIndicator
+          size="large"
+          color="#00B1D4"
+        />
+      ) : card ? (
+        <View style={s.card}>
+          <Text style={s.cardLabel}>
+            Identifier kartu
+          </Text>
+          <Text style={s.cardNumber}>
+            •••• {card.last4}
+          </Text>
+
+          <View style={s.statusRow}>
+            <Text style={s.cardLabel}>Status</Text>
+            <Text
+              style={[
+                s.status,
+                card.status === 'ACTIVE'
+                  ? s.active
+                  : s.inactive,
+              ]}
+            >
+              {card.status}
+            </Text>
+          </View>
+
+          <Text style={s.meta}>
+            Terdaftar:{' '}
+            {new Date(
+              card.registeredAt
+            ).toLocaleString('id-ID')}
+          </Text>
+
+          <Text style={s.meta}>
+            Terakhir digunakan:{' '}
+            {card.lastUsedAt
+              ? new Date(
+                  card.lastUsedAt
+                ).toLocaleString('id-ID')
+              : 'Belum pernah'}
+          </Text>
+
+          {card.status === 'ACTIVE' ? (
+            <TouchableOpacity
+              style={s.dangerButton}
+              onPress={deactivate}
+            >
+              <Text style={s.dangerText}>
+                Nonaktifkan Kartu
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={s.primaryButton}
+              onPress={showNativeBlocker}
+            >
+              <Text style={s.primaryText}>
+                Daftarkan Kartu Baru
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      ) : (
+        <View style={s.emptyCard}>
+          <Text style={s.emptyTitle}>
+            Belum ada Tap Card
+          </Text>
+          <Text style={s.emptyText}>
+            Pendaftaran kartu dilakukan melalui aplikasi
+            XoPay Android dengan NFC aktif.
+          </Text>
+
+          <TouchableOpacity
+            style={s.primaryButton}
+            onPress={showNativeBlocker}
+          >
+            <Text style={s.primaryText}>
+              Daftarkan Kartu
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {Platform.OS === 'web' ? (
+        <View style={s.notice}>
+          <Text style={s.noticeTitle}>
+            NFC tidak tersedia di XoPay Web
+          </Text>
+          <Text style={s.noticeText}>
+            Gunakan aplikasi XoPay Android dan perangkat
+            fisik yang mendukung NFC.
+          </Text>
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const s = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#f5f7f9',
+  },
+  content: {
+    flexGrow: 1,
+    padding: 24,
+    paddingTop: 60,
+    paddingBottom: 40,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 36,
+  },
+  back: {
+    color: '#00B1D4',
+    fontWeight: '700',
+  },
+  title: {
+    color: '#111',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  headerSpacer: {
+    width: 80,
+  },
+  heading: {
+    color: '#111',
+    fontSize: 28,
+    fontWeight: '800',
+  },
+  description: {
+    color: '#666',
+    lineHeight: 21,
+    marginTop: 8,
+    marginBottom: 24,
+  },
+  card: {
+    padding: 20,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+    borderRadius: 16,
+  },
+  emptyCard: {
+    alignItems: 'center',
+    padding: 28,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+    borderRadius: 16,
+  },
+  cardLabel: {
+    color: '#777',
+    fontSize: 13,
+  },
+  cardNumber: {
+    color: '#111',
+    fontSize: 28,
+    fontWeight: '800',
+    marginTop: 6,
+    marginBottom: 20,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  status: {
+    fontWeight: '800',
+  },
+  active: {
+    color: '#00B1D4',
+  },
+  inactive: {
+    color: '#999',
+  },
+  meta: {
+    color: '#666',
+    fontSize: 13,
+    marginTop: 8,
+  },
+  emptyTitle: {
+    color: '#111',
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  emptyText: {
+    color: '#666',
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 8,
+  },
+  primaryButton: {
+    minHeight: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    marginTop: 20,
+    backgroundColor: '#00B1D4',
+    borderRadius: 10,
+  },
+  primaryText: {
+    color: '#fff',
+    fontWeight: '700',
+  },
+  dangerButton: {
+    minHeight: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    marginTop: 22,
+    backgroundColor: '#d64545',
+    borderRadius: 10,
+  },
+  dangerText: {
+    color: '#fff',
+    fontWeight: '700',
+  },
+  notice: {
+    padding: 16,
+    marginTop: 18,
+    backgroundColor: '#fff7e6',
+    borderWidth: 1,
+    borderColor: '#e7aa3b',
+    borderRadius: 10,
+  },
+  noticeTitle: {
+    color: '#7a4b00',
+    fontWeight: '800',
+  },
+  noticeText: {
+    color: '#7a4b00',
+    lineHeight: 19,
+    marginTop: 5,
+  },
+});

@@ -15,6 +15,9 @@ import {
   verifyGoogleOnboardingToken,
 } from './google-auth';
 import { initializeSchema, seedFixtures } from './schema';
+import tapCardRouter, {
+  tapCardErrorHandler,
+} from './tap-card';
 import type { AuthenticatedRequest } from './types';
 
 interface WalletRow {
@@ -938,6 +941,9 @@ app.post(
     }
   }
 );
+
+app.use(tapCardRouter);
+app.use(tapCardErrorHandler);
 
 app.get(
   '/api/transactions',
