@@ -198,7 +198,7 @@ export default function HomeScreen({
             Tap Card Saya
           </Text>
           <Text style={s.tapCardActionDescription}>
-            Daftarkan dan kelola kartu NFC Anda
+            Kelola kartu NFC untuk pembayaran XoPay
           </Text>
         </View>
 
@@ -212,7 +212,7 @@ export default function HomeScreen({
         <View>
           <Text style={s.requestActionTitle}>Tagih Pembayaran</Text>
           <Text style={s.requestActionDescription}>
-            Buat QR dengan nominal pembayaran tetap
+            Buat tagihan QR dinamis untuk pembayaran XoPay
           </Text>
         </View>
 

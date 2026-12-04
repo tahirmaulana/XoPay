@@ -96,7 +96,7 @@ export default function TapCardScreen({
       <Text style={s.heading}>Kartu pembayaran</Text>
       <Text style={s.description}>
         Hubungkan satu NFC tag ke akun XoPay untuk
-        digunakan saat membayar pada ponsel penerima.
+        digunakan saat membayar.
       </Text>
 
       {busy ? (
@@ -169,7 +169,7 @@ export default function TapCardScreen({
             Belum ada Tap Card
           </Text>
           <Text style={s.emptyText}>
-            Pendaftaran kartu dilakukan melalui aplikasi
+            Registrasi kartu dilakukan melalui aplikasi
             XoPay Android dengan NFC aktif.
           </Text>
 
