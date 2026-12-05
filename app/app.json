@@ -16,7 +16,11 @@
       "package": "com.xopay.app",
       "permissions": [
         "android.permission.NFC"
-      ]
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./src/assets/xopay-favicon-rounded.png",
+        "backgroundColor": "#FFFFFF"
+      }
     },
     "plugins": [
       [
@@ -25,13 +29,15 @@
           "cameraPermission": "Izinkan XoPay mengakses kamera untuk scan QR."
         }
       ],
-      "react-native-nfc-manager"
+      "react-native-nfc-manager",
+      "@react-native-google-signin/google-signin"
     ],
     "web": {
       "favicon": "./src/assets/xopay-favicon-rounded.png"
     },
     "splash": {
       "backgroundColor": "#ffffff"
-    }
+    },
+    "icon": "./src/assets/xopay-favicon-rounded.png"
   }
 }
