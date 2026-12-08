@@ -520,12 +520,11 @@ deployment, create a GitHub Actions environment named `production` and set:
 
 - Secret `RAILWAY_TOKEN`: a Railway project token scoped to the production
   environment.
-- Variable `RAILWAY_PROJECT_ID`: the Railway project ID.
 
-The CLI deploy targets the `xopay-api` service in Railway's `production`
-environment. `workflow_dispatch` can trigger the same validated deployment manually from
-`main`. The workflow polls the public health endpoint for up to six minutes
-after deployment.
+The project-scoped token selects its Railway project and environment; the CLI
+deploy targets the `xopay-api` service. `workflow_dispatch` can trigger the
+same validated deployment manually from `main`. The workflow polls the public
+health endpoint for up to six minutes after deployment.
 
 ### Production health check
 

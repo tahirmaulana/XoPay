@@ -66,22 +66,14 @@ jobs:
       - name: Deploy API service
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
         run: |
           if [ -z "$RAILWAY_TOKEN" ]; then
             echo "Configure the RAILWAY_TOKEN secret in the production environment." >&2
             exit 1
           fi
 
-          if [ -z "$RAILWAY_PROJECT_ID" ]; then
-            echo "Configure the RAILWAY_PROJECT_ID variable in the production environment." >&2
-            exit 1
-          fi
-
           railway up ./server \
             --path-as-root \
-            --project "$RAILWAY_PROJECT_ID" \
-            --environment production \
             --service xopay-api \
             --ci
 
