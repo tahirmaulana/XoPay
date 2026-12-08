@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS user_identities (
 CREATE INDEX IF NOT EXISTS user_identities_user_idx
 ON user_identities(user_id);
 
+CREATE INDEX IF NOT EXISTS user_identities_verified_email_idx
+ON user_identities(LOWER(BTRIM(email)))
+WHERE email_verified = TRUE;
+
 CREATE TABLE IF NOT EXISTS wallets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -175,6 +179,58 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   CONSTRAINT ledger_entries_balance_non_negative CHECK (balance_after >= 0)
 );
 
+CREATE TABLE IF NOT EXISTS internal_transfers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_key TEXT NOT NULL UNIQUE,
+  transfer_type VARCHAR(32) NOT NULL,
+  customer_email TEXT NOT NULL,
+  funding_reference_key TEXT NOT NULL UNIQUE
+    REFERENCES wallet_credits(reference_key) ON DELETE RESTRICT,
+  source_wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
+  destination_wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
+  amount BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT internal_transfers_type_valid
+    CHECK (transfer_type IN ('INDORAX_WITHDRAWAL')),
+  CONSTRAINT internal_transfers_amount_positive CHECK (amount > 0),
+  CONSTRAINT internal_transfers_distinct_wallets
+    CHECK (source_wallet_id <> destination_wallet_id)
+);
+
+ALTER TABLE ledger_entries
+  ADD COLUMN IF NOT EXISTS internal_transfer_id UUID
+    REFERENCES internal_transfers(id) ON DELETE RESTRICT;
+
+ALTER TABLE ledger_entries
+  ALTER COLUMN transaction_id DROP NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'ledger_entries_parent_reference_check'
+      AND conrelid = 'ledger_entries'::regclass
+  ) THEN
+    ALTER TABLE ledger_entries
+      ADD CONSTRAINT ledger_entries_parent_reference_check
+      CHECK ((transaction_id IS NULL) <> (internal_transfer_id IS NULL));
+  END IF;
+END
+$$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+  ledger_entries_internal_transfer_unique_direction
+  ON ledger_entries(internal_transfer_id, wallet_id, direction)
+  WHERE internal_transfer_id IS NOT NULL;
+
+ALTER TABLE wallet_credits
+  DROP CONSTRAINT IF EXISTS wallet_credits_type_valid;
+
+ALTER TABLE wallet_credits
+  ADD CONSTRAINT wallet_credits_type_valid
+  CHECK (credit_type IN ('GOOGLE_ONBOARDING', 'INDORAX_WITHDRAWAL'));
+
 CREATE INDEX IF NOT EXISTS payment_intents_payee_created_idx
   ON payment_intents(payee_wallet_id, created_at DESC);
 
@@ -186,6 +242,12 @@ CREATE INDEX IF NOT EXISTS transactions_payee_created_idx
 
 CREATE INDEX IF NOT EXISTS ledger_entries_wallet_created_idx
   ON ledger_entries(wallet_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS internal_transfers_source_created_idx
+  ON internal_transfers(source_wallet_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS internal_transfers_destination_created_idx
+  ON internal_transfers(destination_wallet_id, created_at DESC);
 `;
 
 const fixtures = [

@@ -14,6 +14,14 @@ import {
   verifyGoogleCredential,
   verifyGoogleOnboardingToken,
 } from './google-auth';
+import {
+  authorizeInternalRequest,
+  internalWithdrawalSchema
+} from './internal-withdrawal-helpers';
+import {
+  executeInternalWithdrawal,
+  InternalWithdrawalError
+} from './internal-withdrawals';
 import { initializeSchema, seedFixtures } from './schema';
 import tapCardRouter, {
   tapCardErrorHandler,
@@ -210,6 +218,56 @@ app.get('/api/health', async (_request, response, next) => {
     next(error);
   }
 });
+
+app.post(
+  '/api/internal/withdrawals',
+  async (request, response, next) => {
+    if (!config.INDORAX_WITHDRAWAL_API_KEY) {
+      response.status(503).json({
+        error: 'Indorax withdrawals are not configured'
+      });
+      return;
+    }
+
+    if (
+      !authorizeInternalRequest(
+        request.headers.authorization,
+        config.INDORAX_WITHDRAWAL_API_KEY
+      )
+    ) {
+      response.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const parsed = internalWithdrawalSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Request tidak valid'
+      });
+      return;
+    }
+
+    try {
+      const transfer = await executeInternalWithdrawal(
+        parsed.data,
+        config.INDORAX_TREASURY_USERNAME
+      );
+
+      response.status(transfer.replayed ? 200 : 201).json({
+        ok: true,
+        transfer
+      });
+    } catch (error) {
+      if (error instanceof InternalWithdrawalError) {
+        response.status(error.status).json({ error: error.message });
+        return;
+      }
+
+      next(error);
+    }
+  }
+);
 
 app.post('/api/auth/login', async (request, response, next) => {
   try {
@@ -965,6 +1023,25 @@ app.get(
         payee_display_name: string;
       }>(
         `
+        WITH activity AS (
+          SELECT
+            id,
+            amount,
+            status,
+            created_at,
+            payer_wallet_id,
+            payee_wallet_id
+          FROM transactions
+          UNION ALL
+          SELECT
+            id,
+            amount,
+            'COMPLETED' AS status,
+            created_at,
+            source_wallet_id AS payer_wallet_id,
+            destination_wallet_id AS payee_wallet_id
+          FROM internal_transfers
+        )
           SELECT
             t.id,
             t.amount::TEXT,
@@ -976,7 +1053,7 @@ app.get(
             payer.display_name AS payer_display_name,
             payee.username AS payee_username,
             payee.display_name AS payee_display_name
-          FROM transactions t
+          FROM activity t
           JOIN wallets payer_wallet ON payer_wallet.id = t.payer_wallet_id
           JOIN users payer ON payer.id = payer_wallet.user_id
           JOIN wallets payee_wallet ON payee_wallet.id = t.payee_wallet_id

@@ -24,8 +24,8 @@ XoPay menyediakan onboarding akun melalui Google, login lokal menggunakan userna
 - Riwayat transaksi masuk dan keluar.
 - Modal pembayaran berhasil atau gagal untuk payer.
 - Notifikasi pembayaran masuk untuk payee selama dashboard aktif.
-- Web dan API disajikan melalui satu deployment Fly.io.
-- Deployment otomatis dari GitHub Actions.
+- API di-deploy ke Railway; Expo Web akan di-deploy terpisah ke Cloudflare Pages.
+- Backend dideploy oleh GitHub Actions setelah validasi.
 
 Password digunakan bersama username untuk login.
 
@@ -176,25 +176,25 @@ XoPay Web + API
 PostgreSQL
 ```
 
-Production menggunakan satu Fly App:
+Rencana production:
 
 ```text
-https://xopay-tahir.fly.dev/
+https://xopay-tahir.pages.dev/
     -> Expo Web static application
 
-https://xopay-tahir.fly.dev/api/*
+https://xopay-api.up.railway.app/api/*
     -> Express API
 ```
 
-Express menjadi runtime utama dan melayani:
+Express di Railway melayani:
 
-- static Expo Web;
 - authentication;
 - Google onboarding;
 - wallet;
 - QR payment intent;
 - QR resolution;
 - payments;
+- Indorax server-to-server withdrawals;
 - transaction history.
 
 ## Struktur Repository
@@ -215,13 +215,17 @@ XoPay/
 │   │   ├── config.ts
 │   │   ├── database.ts
 │   │   ├── google-auth.ts
+│   │   ├── internal-withdrawal-helpers.ts
+│   │   ├── internal-withdrawals.ts
 │   │   ├── index.ts
 │   │   ├── qr.ts
 │   │   └── schema.ts
+│   ├── Dockerfile
+│   ├── docker-entrypoint.sh
 │   └── package.json
 ├── .github/
 │   └── workflows/
-│       └── deploy-fly.yml
+│       └── deploy-railway.yml
 ├── Dockerfile
 ├── docker-entrypoint.sh
 ├── fly.toml
@@ -246,6 +250,8 @@ DATABASE_CA_CERT_PATH=certs/ca.pem
 
 JWT_SECRET=
 QR_SIGNING_SECRET=
+INDORAX_WITHDRAWAL_API_KEY=
+INDORAX_TREASURY_USERNAME=indorax
 
 GOOGLE_CLIENT_ID=
 
@@ -266,6 +272,10 @@ Keterangan:
 - `DATABASE_CA_CERT_PATH`: lokasi CA certificate Database.
 - `JWT_SECRET`: nilai acak minimal 32 karakter.
 - `QR_SIGNING_SECRET`: nilai acak minimal 32 karakter dan berbeda dari `JWT_SECRET`.
+- `INDORAX_WITHDRAWAL_API_KEY`: shared bearer key acak minimal 32 karakter;
+  gunakan nilai yang sama di backend Indorax. Endpoint withdrawal nonaktif jika
+  key tidak diatur.
+- `INDORAX_TREASURY_USERNAME`: username wallet treasury XoPay, default `indorax`.
 - `GOOGLE_CLIENT_ID`: OAuth 2.0 Client ID tipe Web application.
 - `CORS_ORIGIN`: daftar origin frontend yang diizinkan.
 - `PORT`: port backend.
@@ -414,6 +424,28 @@ POST /api/payments
 GET  /api/transactions
 ```
 
+### Indorax server-to-server withdrawal
+
+```text
+POST /api/internal/withdrawals
+Authorization: Bearer <INDORAX_WITHDRAWAL_API_KEY>
+Content-Type: application/json
+
+{
+  "withdrawalId": "<UUID from Indorax>",
+  "email": "customer@example.com",
+  "amount": "50000"
+}
+```
+
+XoPay hanya menerima request backend yang memakai shared key. Email dinormalisasi
+dan harus cocok dengan tepat satu akun aktif yang memiliki Google identity
+terverifikasi. Dalam satu transaksi database, XoPay mengkredit wallet treasury,
+mendebit treasury untuk transfer, lalu mengkredit wallet customer dan menulis
+ledger sesuai urutan tersebut. `withdrawalId` menjadi idempotency reference;
+pengulangan dengan detail yang sama mengembalikan hasil sebelumnya. Saldo tetap
+dummy IDR, bukan bukti transfer uang fiat.
+
 ## Database
 
 Tabel utama:
@@ -425,6 +457,7 @@ Tabel utama:
 - `payment_intents`
 - `transactions`
 - `ledger_entries`
+- `internal_transfers`
 
 ### Identity Constraints
 
@@ -442,60 +475,20 @@ Tabel utama:
 - Debit-credit dijalankan dalam satu transaksi PostgreSQL.
 - Wallet payer dan payee dikunci sebelum saldo diperbarui.
 - Onboarding credit mempunyai unique reference key.
+- Internal withdrawal memiliki reference unik dan pasangan ledger debit-credit.
 - Payment intent hanya dapat berubah menjadi `PAID` sekali.
 
 ## Deployment
 
-Production deployment dipicu oleh push ke branch `main`:
+### Railway API
 
-```text
-GitHub repository
-        |
-        v
-GitHub Actions
-        |
-        v
-Fly.io
-        |
-        +-- Expo Web
-        +-- Express API
-        |
-        v
-PostgreSQL
-```
+Create a Railway service named `xopay-api`. The GitHub Actions workflow uploads
+`server/` as the service source root, where Railway detects `Dockerfile`.
+Configure the service health check path as `/api/health` and add the public
+domain `xopay-api.up.railway.app`. Keep the initial replica count at one because
+the current server initializes and updates the database schema during startup.
 
-Workflow:
-
-```text
-.github/workflows/deploy-fly.yml
-```
-
-Workflow menjalankan:
-
-1. Backend dependency installation.
-2. Backend typecheck.
-3. Backend build.
-4. Frontend dependency installation.
-5. Frontend typecheck.
-6. Expo Web export.
-7. Unified Docker image build.
-8. Fly.io deployment.
-
-### Production URL
-
-```text
-https://xopay-tahir.fly.dev
-```
-
-### Production Health Check
-
-```bash
-curl https://xopay-tahir.fly.dev/api/health
-```
-
-### Fly Runtime Secrets
-
-Runtime secrets yang diperlukan:
+Configure these variables in the Railway service before its first deployment:
 
 ```text
 DATABASE_URL
@@ -503,20 +496,50 @@ DATABASE_CA_CERT_BASE64
 JWT_SECRET
 QR_SIGNING_SECRET
 GOOGLE_CLIENT_ID
+INDORAX_WITHDRAWAL_API_KEY
+INDORAX_TREASURY_USERNAME=indorax
+CORS_ORIGIN=https://xopay-tahir.pages.dev
+HOST=0.0.0.0
+SEED_FIXTURES=false
 ```
 
-Verifikasi nama secrets:
+Set `DATABASE_CA_CERT_BASE64` to the base64-encoded PostgreSQL CA certificate.
+`PORT` is supplied by Railway; do not hard-code it in the service variables.
+Use the same `INDORAX_WITHDRAWAL_API_KEY` in the Indorax backend. Keep all
+secrets in Railway variables, never in the frontend or Git repository.
 
-```bash
-flyctl secrets list -a xopay-tahir
+GitHub Actions workflow:
+
+```text
+.github/workflows/deploy-railway.yml
 ```
 
-### Deployment Status
+The workflow runs backend tests, typecheck, and build on pushes to `main` that
+change `server/**`. It deploys only after validation. Before enabling automatic
+deployment, create a GitHub Actions environment named `production` and set:
 
-```bash
-flyctl status -a xopay-tahir
-flyctl logs -a xopay-tahir
+- Secret `RAILWAY_TOKEN`: a Railway project token scoped to the production
+  environment.
+- Variable `RAILWAY_PROJECT_ID`: the Railway project ID.
+
+The CLI deploy targets the `xopay-api` service in Railway's `production`
+environment. `workflow_dispatch` can trigger the same validated deployment manually from
+`main`. The workflow polls the public health endpoint for up to six minutes
+after deployment.
+
+### Production health check
+
+```text
+https://xopay-api.up.railway.app/api/health
 ```
+
+In Railway service settings, set the health check path to `/api/health`.
+Railway configuration is managed in the dashboard; legacy `fly.toml` and the
+repository-root Dockerfile are not used by the Railway backend workflow.
+
+Add `https://xopay-tahir.pages.dev` to the authorized JavaScript origins in the
+Google OAuth client configuration. The Pages frontend deployment is separate
+and is not part of this backend workflow.
 
 ## Validasi Sebelum Commit
 
@@ -564,7 +587,7 @@ File dan nilai berikut tidak boleh di-commit:
 - Database service password
 - JWT secret
 - QR signing secret
-- Fly API token
+- Railway project token
 - Google Client Secret
 
 Pastikan `.gitignore` mencakup:
@@ -599,4 +622,4 @@ XoPay telah berhasil diuji untuk:
 - transaction history;
 - payer result modal;
 - incoming payment notification;
-- unified Fly.io deployment.
+- Railway API deployment; Cloudflare Pages frontend deployment is configured separately.
