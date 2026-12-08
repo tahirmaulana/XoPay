@@ -25,7 +25,7 @@ XoPay menyediakan onboarding akun melalui Google, login lokal menggunakan userna
 - Modal pembayaran berhasil atau gagal untuk payer.
 - Notifikasi pembayaran masuk untuk payee selama dashboard aktif.
 - API di-deploy ke Railway; Expo Web akan di-deploy terpisah ke Cloudflare Pages.
-- Backend dideploy oleh GitHub Actions setelah validasi.
+- Backend dideploy manual ke Railway melalui Railway CLI.
 
 Password digunakan bersama username untuk login.
 
@@ -182,7 +182,7 @@ Rencana production:
 https://xopay-tahir.pages.dev/
     -> Expo Web static application
 
-https://xopay-api.up.railway.app/api/*
+https://xopay-tahir.up.railway.app/api/*
     -> Express API
 ```
 
@@ -223,9 +223,6 @@ XoPay/
 │   ├── Dockerfile
 │   ├── docker-entrypoint.sh
 │   └── package.json
-├── .github/
-│   └── workflows/
-│       └── deploy-railway.yml
 ├── Dockerfile
 ├── docker-entrypoint.sh
 ├── fly.toml
@@ -482,17 +479,19 @@ Tabel utama:
 
 ### Railway API
 
-Create a Railway service named `xopay-api`. The GitHub Actions workflow uploads
-`server/` as the service source root, where Railway detects `Dockerfile`.
-Configure the service health check path as `/api/health` and add the public
-domain `xopay-api.up.railway.app`. Keep the initial replica count at one because
-the current server initializes and updates the database schema during startup.
+Create a Railway service named `xopay-api`. Deploy the `server/` directory as
+the source root so Railway detects `server/Dockerfile`. Configure the service
+health check path as `/api/health` and add the public domain
+`xopay-tahir.up.railway.app`. Keep the initial replica count at one because the
+current server initializes and updates the database schema during startup.
 
 Configure these variables in the Railway service before its first deployment:
 
 ```text
 DATABASE_URL
-DATABASE_CA_CERT_BASE64
+DATABASE_CA_CERT_PEM (optional; CA certificate content in PEM format)
+DATABASE_CA_CERT_BASE64 (optional; base64-encoded CA certificate)
+DATABASE_CA_CERT_PATH=certs/ca.pem
 JWT_SECRET
 QR_SIGNING_SECRET
 GOOGLE_CLIENT_ID
@@ -503,42 +502,42 @@ HOST=0.0.0.0
 SEED_FIXTURES=false
 ```
 
-Set `DATABASE_CA_CERT_BASE64` to the base64-encoded PostgreSQL CA certificate.
-`PORT` is supplied by Railway; do not hard-code it in the service variables.
+Provide the CA certificate as multiline PEM in `DATABASE_CA_CERT_PEM`, as
+base64 in `DATABASE_CA_CERT_BASE64`, or as an existing file at
+`DATABASE_CA_CERT_PATH`. If the PEM file is available inside the container,
+set the path to that file. For compatibility, PEM content already stored in
+`DATABASE_CA_CERT_BASE64` is also recognized; prefer `DATABASE_CA_CERT_PEM`
+for new configuration. `PORT` is supplied by Railway; do not hard-code it in
+the service variables.
 Use the same `INDORAX_WITHDRAWAL_API_KEY` in the Indorax backend. Keep all
 secrets in Railway variables, never in the frontend or Git repository.
 
-GitHub Actions workflow:
+Deploy manually from Git Bash at the repository root:
 
-```text
-.github/workflows/deploy-railway.yml
+```bash
+npm install --global @railway/cli
+railway login
+railway link
+railway up ./server --path-as-root --service xopay-api
 ```
 
-The workflow runs backend tests, typecheck, and build on pushes to `main` that
-change `server/**`. It deploys only after validation. Before enabling automatic
-deployment, create a GitHub Actions environment named `production` and set:
-
-- Secret `RAILWAY_TOKEN`: a Railway project token scoped to the production
-  environment.
-
-The project-scoped token selects its Railway project and environment; the CLI
-deploy targets the `xopay-api` service. `workflow_dispatch` can trigger the
-same validated deployment manually from `main`. The workflow polls the public
-health endpoint for up to six minutes after deployment.
+During `railway link`, select the XoPay Railway project and its `production`
+environment. The CLI uses the interactive Railway login; do not put a Railway
+API token in `server/.env`. The deploy command uploads only `server/`, where
+Railway builds the standalone backend image.
 
 ### Production health check
 
 ```text
-https://xopay-api.up.railway.app/api/health
+https://xopay-tahir.up.railway.app/api/health
 ```
 
 In Railway service settings, set the health check path to `/api/health`.
 Railway configuration is managed in the dashboard; legacy `fly.toml` and the
-repository-root Dockerfile are not used by the Railway backend workflow.
+repository-root Dockerfile are not used by the backend deployment.
 
 Add `https://xopay-tahir.pages.dev` to the authorized JavaScript origins in the
-Google OAuth client configuration. The Pages frontend deployment is separate
-and is not part of this backend workflow.
+Google OAuth client configuration. The Pages frontend deployment is separate.
 
 ## Validasi Sebelum Commit
 
