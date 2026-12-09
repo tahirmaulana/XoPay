@@ -58,6 +58,18 @@ interface StoredWebhookEndpoint {
   signing_secret_ciphertext: string;
   enabled: boolean;
 }
+interface CryptoResolutionPayload {
+  fact: Record<string, string>;
+  pspSignature: string;
+  authorization: {
+    paymentId: string;
+    termsHash: string;
+    pspFactDigest: string;
+    outcome: 'RELEASE' | 'REFUND';
+    validUntil: string;
+    signature: string;
+  };
+}
 const importEsm = new Function(
   'specifier',
   'return import(specifier)'
@@ -75,6 +87,9 @@ const checkoutSchema = z.object({
     denominator: z.string().regex(/^[1-9]\d{0,77}$/),
     expiresAt: z.string().regex(/^[1-9]\d{0,19}$/)
   })
+});
+const cryptoQrResolveSchema = z.object({
+  qr: z.string().min(1).max(4096)
 });
 const pinSchema = z.object({
   pin: z.string().regex(/^\d{8}$/)
@@ -149,6 +164,7 @@ interface CheckoutRow {
   payout_payer_wallet_id: string | null;
   payout_payee_wallet_id: string | null;
   payout_payer_balance_after: string | null;
+  resolution_payload: CryptoResolutionPayload | null;
   merchant_username?: string;
   merchant_display_name?: string;
 }
@@ -402,6 +418,14 @@ function publicCheckout(checkout: CheckoutRow) {
     paymentId: checkout.dooit_payment_id,
     instructionExpiresAt: checkout.instruction_expires_at,
     amount: Number(checkout.amount),
+    ...(checkout.merchant_username && checkout.merchant_display_name
+      ? {
+          merchant: {
+            username: checkout.merchant_username,
+            displayName: checkout.merchant_display_name
+          }
+        }
+      : {}),
     assetQuote: {
       assetReference: checkout.asset_reference,
       assetAmount: checkout.asset_amount,
@@ -419,6 +443,15 @@ function publicCheckout(checkout: CheckoutRow) {
   };
 }
 
+function partnerCheckout(checkout: CheckoutRow) {
+  return {
+    ...publicCheckout(checkout),
+    ...(checkout.resolution_payload
+      ? { resolution: checkout.resolution_payload }
+      : {})
+  };
+}
+
 function bytes32Commitment(value: string): Hex {
   return `0x${createHash('sha256').update(value).digest('hex')}`;
 }
@@ -432,6 +465,80 @@ function escapeHtml(value: string): string {
     "'": '&#39;'
   })[character]!);
 }
+
+router.post('/api/crypto-payments/resolve', async (request, response, next) => {
+  if (!isInternalRequest(request)) {
+    response.status(401).json({ error: 'Partner authorization required' });
+    return;
+  }
+
+  try {
+    const parsed = cryptoQrResolveSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw new CryptoPayError(400, 'Invalid XoPay QR');
+    }
+    const payload = verifyQr(parsed.data.qr);
+    if (!payload) {
+      throw new CryptoPayError(400, 'Invalid XoPay QR');
+    }
+
+    const result = await query<{
+      fixed_amount: string | null;
+      status: string;
+      expires_at: Date;
+      username: string;
+      display_name: string;
+    }>(
+      `
+        SELECT
+          intent.fixed_amount::TEXT,
+          intent.status,
+          intent.expires_at,
+          users.username,
+          users.display_name
+        FROM payment_intents intent
+        JOIN wallets ON wallets.id = intent.payee_wallet_id
+        JOIN users ON users.id = wallets.user_id
+        WHERE intent.id = $1 AND intent.nonce = $2 AND intent.channel = 'QR'
+        LIMIT 1
+      `,
+      [payload.paymentIntentId, payload.nonce]
+    );
+    const intent = result.rows[0];
+    if (!intent) {
+      throw new CryptoPayError(404, 'XoPay QR was not found');
+    }
+    if (intent.status !== 'ACTIVE' && intent.status !== 'CRYPTO_CHECKOUT') {
+      throw new CryptoPayError(409, 'XoPay QR is no longer active');
+    }
+    if (
+      intent.status === 'ACTIVE' &&
+      intent.expires_at.getTime() <= Date.now()
+    ) {
+      throw new CryptoPayError(410, 'XoPay QR has expired');
+    }
+    if (intent.fixed_amount === null) {
+      throw new CryptoPayError(
+        400,
+        'Crypto Pay requires a merchant QR with a fixed amount'
+      );
+    }
+
+    const amount = Number(intent.fixed_amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new CryptoPayError(409, 'XoPay QR has an invalid payment amount');
+    }
+    response.json({
+      amount,
+      merchant: {
+        username: intent.username,
+        displayName: intent.display_name
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.post('/api/crypto-payments/checkouts', async (request, response, next) => {
   if (!isInternalRequest(request)) {
@@ -463,7 +570,18 @@ router.post('/api/crypto-payments/checkouts', async (request, response, next) =>
         [input.indoraxPaymentId]
       );
       const existing = await client.query<CheckoutRow>(
-        'SELECT * FROM crypto_payment_checkouts WHERE indorax_payment_id = $1 LIMIT 1',
+        `
+          SELECT
+            checkout.*,
+            users.username AS merchant_username,
+            users.display_name AS merchant_display_name
+          FROM crypto_payment_checkouts checkout
+          JOIN payment_intents intent ON intent.id = checkout.payment_intent_id
+          JOIN wallets ON wallets.id = intent.payee_wallet_id
+          JOIN users ON users.id = wallets.user_id
+          WHERE checkout.indorax_payment_id = $1
+          LIMIT 1
+        `,
         [input.indoraxPaymentId]
       );
       if (existing.rows[0]) {
@@ -486,11 +604,23 @@ router.post('/api/crypto-payments/checkouts', async (request, response, next) =>
         status: string;
         expires_at: Date;
         payee_wallet_id: string;
+        username: string;
+        display_name: string;
       }>(
         `
-          SELECT id, nonce::TEXT, fixed_amount::TEXT, status, expires_at, payee_wallet_id
-          FROM payment_intents
-          WHERE id = $1 AND nonce = $2 AND channel = 'QR'
+          SELECT
+            intent.id,
+            intent.nonce::TEXT,
+            intent.fixed_amount::TEXT,
+            intent.status,
+            intent.expires_at,
+            intent.payee_wallet_id,
+            users.username,
+            users.display_name
+          FROM payment_intents intent
+          JOIN wallets ON wallets.id = intent.payee_wallet_id
+          JOIN users ON users.id = wallets.user_id
+          WHERE intent.id = $1 AND intent.nonce = $2 AND intent.channel = 'QR'
           FOR UPDATE
         `,
         [qrPayload.paymentIntentId, qrPayload.nonce]
@@ -562,7 +692,14 @@ router.post('/api/crypto-payments/checkouts', async (request, response, next) =>
           checkoutExpiresAt
         ]
       );
-      const checkout = created.rows[0];
+      const checkoutRow = created.rows[0];
+      const checkout = checkoutRow
+        ? {
+            ...checkoutRow,
+            merchant_username: intent.username,
+            merchant_display_name: intent.display_name
+          }
+        : null;
       if (!checkout) {
         throw new CryptoPayError(409, 'Crypto Pay checkout could not be created');
       }
@@ -582,7 +719,7 @@ router.post('/api/crypto-payments/checkouts', async (request, response, next) =>
     const { checkout } = result;
 
     response.status(result.created ? 201 : 200).json({
-      checkout: publicCheckout(checkout),
+      checkout: partnerCheckout(checkout),
       checkoutUrl: `${config.CRYPTO_CHECKOUT_PUBLIC_URL}/crypto-pay/checkout/${checkout.id}`
     });
   } catch (error) {
@@ -716,7 +853,12 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/authorize', async (reque
       if (!checkout) {
         throw new CryptoPayError(404, 'Checkout not found');
       }
-      if (checkout.status === 'AUTHORIZED' || checkout.status === 'PAYOUT_PENDING' || checkout.status === 'COMPLETED') {
+      if (
+        checkout.status === 'AUTHORIZED' ||
+        checkout.status === 'PAYOUT_PENDING' ||
+        checkout.status === 'RESOLUTION_PENDING' ||
+        checkout.status === 'COMPLETED'
+      ) {
         return { checkout, registration: checkout.registration_payload };
       }
       if (checkout.status === 'REGISTERING' && checkout.registration_payload) {
@@ -892,7 +1034,12 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/authorize', async (reque
       throw new CryptoPayError(prepared.error.status, prepared.error.message);
     }
 
-    if (prepared.checkout.status === 'AUTHORIZED' || prepared.checkout.status === 'PAYOUT_PENDING' || prepared.checkout.status === 'COMPLETED') {
+    if (
+      prepared.checkout.status === 'AUTHORIZED' ||
+      prepared.checkout.status === 'PAYOUT_PENDING' ||
+      prepared.checkout.status === 'RESOLUTION_PENDING' ||
+      prepared.checkout.status === 'COMPLETED'
+    ) {
       response.json({ checkout: publicCheckout(prepared.checkout) });
       return;
     }
@@ -938,13 +1085,103 @@ router.get('/api/crypto-payments/checkouts/:checkoutId', async (request, respons
   }
   try {
     const found = await query<CheckoutRow>(
-      'SELECT * FROM crypto_payment_checkouts WHERE id = $1 LIMIT 1',
+      `
+        SELECT
+          checkout.*,
+          users.username AS merchant_username,
+          users.display_name AS merchant_display_name
+        FROM crypto_payment_checkouts checkout
+        JOIN payment_intents intent ON intent.id = checkout.payment_intent_id
+        JOIN wallets ON wallets.id = intent.payee_wallet_id
+        JOIN users ON users.id = wallets.user_id
+        WHERE checkout.id = $1
+        LIMIT 1
+      `,
       [request.params.checkoutId]
     );
     if (!found.rows[0]) {
       throw new CryptoPayError(404, 'Checkout not found');
     }
-    response.json({ checkout: publicCheckout(found.rows[0]) });
+    let checkout = found.rows[0];
+    if (
+      checkout.status === 'AUTHORIZED' &&
+      checkout.payout_reservation_status === 'UNRESERVED' &&
+      checkout.dooit_payment_id
+    ) {
+      const { kit, sdk } = await getDooitPspKit();
+      const payment = await kit.getPayment(checkout.dooit_payment_id);
+      if (payment.custodyState === 'REFUNDED') {
+        await requirePaymentAcknowledgements(
+          kit,
+          sdk,
+          payment.paymentId,
+          [
+            'payment.created',
+            'payment.asset_terms_completed',
+            'payment.user_authorized',
+            'payment.locked',
+            'payment.resolved'
+          ],
+          'refunded asset-to-fiat lifecycle'
+        );
+        checkout = await transaction(async (client) => {
+          const failed = await client.query<CheckoutRow>(
+            `
+              UPDATE crypto_payment_checkouts
+              SET status = 'FAILED', failure_reason = 'DOOIT_REFUNDED', updated_at = NOW()
+              WHERE id = $1 AND status = 'AUTHORIZED'
+                AND payout_reservation_status = 'UNRESERVED'
+              RETURNING *
+            `,
+            [checkout.id]
+          );
+          if (failed.rows[0]) {
+            await client.query(
+              `
+                UPDATE payment_intents
+                SET status = CASE WHEN expires_at > NOW() THEN 'ACTIVE' ELSE 'EXPIRED' END,
+                  crypto_checkout_id = NULL
+                WHERE id = $1 AND status = 'CRYPTO_CHECKOUT' AND crypto_checkout_id = $2
+              `,
+              [checkout.payment_intent_id, checkout.id]
+            );
+          }
+          return failed.rows[0] ?? checkout;
+        });
+      }
+    }
+    if (checkout.status === 'RESOLUTION_PENDING' && checkout.dooit_payment_id) {
+      const { kit, sdk } = await getDooitPspKit();
+      const payment = await kit.getPayment(checkout.dooit_payment_id);
+      if (payment.custodyState === 'RELEASED') {
+        await requirePaymentAcknowledgements(
+          kit,
+          sdk,
+          payment.paymentId,
+          [
+            'payment.created',
+            'payment.asset_terms_completed',
+            'payment.user_authorized',
+            'payment.locked',
+            'payment.fiat_held',
+            'payment.fact.accepted',
+            'payment.resolved'
+          ],
+          'resolved asset-to-fiat lifecycle'
+        );
+        const completed = await query<CheckoutRow>(
+          `
+            UPDATE crypto_payment_checkouts
+            SET status = 'COMPLETED', updated_at = NOW()
+            WHERE id = $1 AND status = 'RESOLUTION_PENDING'
+            RETURNING *
+          `,
+          [checkout.id]
+        );
+        checkout = completed.rows[0] ?? checkout;
+      }
+    }
+    response.json({ checkout: partnerCheckout(checkout) });
   } catch (error) {
     next(error);
   }
@@ -1268,8 +1505,8 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/payout', async (request,
     if (!checkout || !checkout.dooit_payment_id) {
       throw new CryptoPayError(404, 'Authorized Crypto Pay checkout not found');
     }
-    if (checkout.status === 'COMPLETED') {
-      response.json({ checkout: publicCheckout(checkout) });
+    if (checkout.status === 'COMPLETED' || checkout.status === 'RESOLUTION_PENDING') {
+      response.json({ checkout: partnerCheckout(checkout) });
       return;
     }
     if (checkout.status !== 'AUTHORIZED' && checkout.status !== 'PAYOUT_PENDING') {
@@ -1402,7 +1639,11 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/payout', async (request,
         privateKey,
         domain
       });
-      await kit.submitFact(payment.paymentId, factRequest, keys.payout);
+      const factSubmission = await kit.submitFact(
+        payment.paymentId,
+        factRequest,
+        keys.payout
+      );
       await requirePaymentAcknowledgements(
         kit,
         sdk,
@@ -1410,6 +1651,41 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/payout', async (request,
         ['payment.fact.accepted'],
         'payout fact'
       );
+      if (
+        !factRequest.fact ||
+        typeof factRequest.signature !== 'string' ||
+        !factSubmission.resolutionAuthorization
+      ) {
+        throw new CryptoPayError(
+          502,
+          'DOOIT accepted the payout fact without returning resolution data'
+        );
+      }
+      const resolutionPayload: CryptoResolutionPayload = {
+        fact: factRequest.fact,
+        pspSignature: factRequest.signature,
+        authorization: factSubmission.resolutionAuthorization
+      };
+      const awaitingResolution = await query<CheckoutRow>(
+        `
+          UPDATE crypto_payment_checkouts
+          SET status = 'RESOLUTION_PENDING',
+            resolution_payload = $2,
+            updated_at = NOW()
+          WHERE id = $1 AND status = 'PAYOUT_PENDING'
+          RETURNING *
+        `,
+        [checkout.id, JSON.stringify(resolutionPayload)]
+      );
+      if (!awaitingResolution.rows[0]) {
+        throw new CryptoPayError(
+          503,
+          'DOOIT fact was accepted but resolution data could not be saved'
+        );
+      }
+      const finished = awaitingResolution.rows[0];
+      response.json({ checkout: partnerCheckout(finished) });
+      return;
     } catch {
       throw new CryptoPayError(
         503,
@@ -1417,14 +1693,6 @@ router.post('/api/crypto-payments/checkouts/:checkoutId/payout', async (request,
       );
     }
 
-    const finished = await query<CheckoutRow>(
-      `
-        UPDATE crypto_payment_checkouts SET status = 'COMPLETED', updated_at = NOW()
-        WHERE id = $1 RETURNING *
-      `,
-      [checkout.id]
-    );
-    response.json({ checkout: publicCheckout(finished.rows[0]!) });
   } catch (error) {
     next(error);
   }

@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS crypto_payment_checkouts (
   status VARCHAR(24) NOT NULL DEFAULT 'PENDING_PIN',
   registration_payload JSONB,
   dooit_payment_id TEXT UNIQUE,
+  resolution_payload JSONB,
   withdrawal_id UUID,
   payout_transaction_id UUID,
   payout_reservation_status VARCHAR(16) NOT NULL DEFAULT 'UNRESERVED',
@@ -152,7 +153,7 @@ CREATE TABLE IF NOT EXISTS crypto_payment_checkouts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT crypto_payment_checkouts_status_valid CHECK (
-    status IN ('PENDING_PIN', 'REGISTERING', 'AUTHORIZED', 'PAYOUT_PENDING', 'COMPLETED', 'FAILED')
+    status IN ('PENDING_PIN', 'REGISTERING', 'AUTHORIZED', 'PAYOUT_PENDING', 'RESOLUTION_PENDING', 'COMPLETED', 'FAILED')
   ),
   CONSTRAINT crypto_payment_checkouts_failed_pin_attempts_valid
     CHECK (failed_pin_attempts BETWEEN 0 AND 10),
@@ -181,6 +182,14 @@ CREATE TABLE IF NOT EXISTS crypto_payment_checkouts (
     OR (payout_reservation_status <> 'SETTLED' AND payout_transaction_id IS NULL)
   )
 );
+
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS resolution_payload JSONB;
+ALTER TABLE crypto_payment_checkouts
+  DROP CONSTRAINT IF EXISTS crypto_payment_checkouts_status_valid;
+ALTER TABLE crypto_payment_checkouts
+  ADD CONSTRAINT crypto_payment_checkouts_status_valid
+  CHECK (status IN ('PENDING_PIN', 'REGISTERING', 'AUTHORIZED', 'PAYOUT_PENDING', 'RESOLUTION_PENDING', 'COMPLETED', 'FAILED'));
 
 CREATE TABLE IF NOT EXISTS crypto_pay_webhook_endpoints (
   endpoint_id UUID PRIMARY KEY,
