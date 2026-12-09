@@ -15,6 +15,50 @@ const schema = z.object({
     z.string().min(32, 'INDORAX_WITHDRAWAL_API_KEY minimal 32 karakter')
       .optional()
   ),
+  INDORAX_CRYPTOPAY_API_KEY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(32).optional()
+  ),
+  CRYPTO_CHECKOUT_PUBLIC_URL: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().url().optional()
+  ),
+  DOOIT_API_URL: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().url().optional()
+  ),
+  SMARTDOOIT_API_TOKEN: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(10).optional()
+  ),
+  SMARTDOOIT_PARTNER_CODE: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(1).optional()
+  ),
+  DOOIT_PSP_SIGNER_PRIVATE_KEY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional()
+  ),
+  DOOIT_CHAIN_ID: z.coerce.number().int().positive().optional(),
+  DOOIT_CONTRACT_ADDRESS: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional()
+  ),
+  DOOIT_ASSET_REFERENCE: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(1).optional()
+  ),
+  DOOIT_OPERATOR_API_KEY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(32).optional()
+  ),
+  DOOIT_WEBHOOK_ENCRYPTION_KEY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().regex(/^[0-9a-fA-F]{64}$/).optional()
+  ),
+  DOOIT_ENABLE_SANDBOX_FIXTURES: booleanFromString,
+  DOOIT_INSTRUCTION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  CRYPTO_CHECKOUT_PIN_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   INDORAX_TREASURY_USERNAME: z
     .string()
     .trim()

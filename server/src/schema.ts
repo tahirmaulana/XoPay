@@ -116,10 +116,140 @@ CREATE TABLE IF NOT EXISTS payment_intents (
   CONSTRAINT payment_intents_amount_positive
     CHECK (fixed_amount IS NULL OR fixed_amount > 0),
   CONSTRAINT payment_intents_status_valid
-    CHECK (status IN ('ACTIVE', 'PAID', 'EXPIRED', 'CANCELLED')),
+    CHECK (status IN ('ACTIVE', 'CRYPTO_CHECKOUT', 'CRYPTO_PENDING', 'PAID', 'EXPIRED', 'CANCELLED')),
   CONSTRAINT payment_intents_channel_valid
   CHECK (channel IN ('QR', 'TAP_CARD'))
 );
+
+CREATE TABLE IF NOT EXISTS crypto_payment_checkouts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  indorax_payment_id UUID NOT NULL UNIQUE,
+  payment_intent_id UUID NOT NULL REFERENCES payment_intents(id) ON DELETE RESTRICT,
+  payment_intent_nonce UUID NOT NULL,
+  customer_email TEXT NOT NULL,
+  amount BIGINT NOT NULL CHECK (amount > 0),
+  asset_reference TEXT NOT NULL,
+  asset_amount NUMERIC(78, 0) NOT NULL CHECK (asset_amount > 0),
+  asset_quote_commitment TEXT NOT NULL,
+  rate_numerator NUMERIC(78, 0) NOT NULL CHECK (rate_numerator > 0),
+  rate_denominator NUMERIC(78, 0) NOT NULL CHECK (rate_denominator > 0),
+  rate_expires_at BIGINT NOT NULL,
+  funding_wallet TEXT NOT NULL,
+  destination_commitment TEXT NOT NULL,
+  instruction_expires_at BIGINT NOT NULL,
+  checkout_expires_at TIMESTAMPTZ NOT NULL,
+  failed_pin_attempts SMALLINT NOT NULL DEFAULT 0,
+  status VARCHAR(24) NOT NULL DEFAULT 'PENDING_PIN',
+  registration_payload JSONB,
+  dooit_payment_id TEXT UNIQUE,
+  withdrawal_id UUID,
+  payout_transaction_id UUID,
+  payout_reservation_status VARCHAR(16) NOT NULL DEFAULT 'UNRESERVED',
+  payout_payer_wallet_id UUID REFERENCES wallets(id) ON DELETE RESTRICT,
+  payout_payee_wallet_id UUID REFERENCES wallets(id) ON DELETE RESTRICT,
+  payout_payer_balance_after BIGINT,
+  failure_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT crypto_payment_checkouts_status_valid CHECK (
+    status IN ('PENDING_PIN', 'REGISTERING', 'AUTHORIZED', 'PAYOUT_PENDING', 'COMPLETED', 'FAILED')
+  ),
+  CONSTRAINT crypto_payment_checkouts_failed_pin_attempts_valid
+    CHECK (failed_pin_attempts BETWEEN 0 AND 10),
+  CONSTRAINT crypto_payment_checkouts_reservation_status_valid CHECK (
+    payout_reservation_status IN ('UNRESERVED', 'RESERVED', 'SETTLED')
+  ),
+  CONSTRAINT crypto_payment_checkouts_reservation_data_valid CHECK (
+    (
+      payout_reservation_status = 'UNRESERVED'
+      AND payout_payer_wallet_id IS NULL
+      AND payout_payee_wallet_id IS NULL
+      AND payout_payer_balance_after IS NULL
+    )
+    OR
+    (
+      payout_reservation_status IN ('RESERVED', 'SETTLED')
+      AND withdrawal_id IS NOT NULL
+      AND payout_payer_wallet_id IS NOT NULL
+      AND payout_payee_wallet_id IS NOT NULL
+      AND payout_payer_balance_after IS NOT NULL
+      AND payout_payer_wallet_id <> payout_payee_wallet_id
+    )
+  ),
+  CONSTRAINT crypto_payment_checkouts_settled_transaction_valid CHECK (
+    (payout_reservation_status = 'SETTLED' AND payout_transaction_id IS NOT NULL)
+    OR (payout_reservation_status <> 'SETTLED' AND payout_transaction_id IS NULL)
+  )
+);
+
+CREATE TABLE IF NOT EXISTS crypto_pay_webhook_endpoints (
+  endpoint_id UUID PRIMARY KEY,
+  endpoint_url TEXT NOT NULL,
+  event_types TEXT[] NOT NULL,
+  signing_secret_ciphertext TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS crypto_pay_webhook_events (
+  event_id UUID PRIMARY KEY,
+  event_type VARCHAR(64) NOT NULL,
+  payment_id VARCHAR(66) NOT NULL,
+  occurred_at TIMESTAMPTZ NOT NULL,
+  event_payload JSONB NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS crypto_pay_webhook_events_payment_idx
+  ON crypto_pay_webhook_events(payment_id, occurred_at DESC);
+
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS payout_reservation_status VARCHAR(16) NOT NULL DEFAULT 'UNRESERVED';
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS payout_payer_wallet_id UUID REFERENCES wallets(id) ON DELETE RESTRICT;
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS payout_payee_wallet_id UUID REFERENCES wallets(id) ON DELETE RESTRICT;
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS payout_payer_balance_after BIGINT;
+
+ALTER TABLE payment_intents
+  DROP CONSTRAINT IF EXISTS payment_intents_status_valid;
+ALTER TABLE payment_intents
+  ADD CONSTRAINT payment_intents_status_valid
+  CHECK (status IN ('ACTIVE', 'CRYPTO_CHECKOUT', 'CRYPTO_PENDING', 'PAID', 'EXPIRED', 'CANCELLED'));
+
+ALTER TABLE payment_intents
+  ADD COLUMN IF NOT EXISTS crypto_checkout_id UUID
+  REFERENCES crypto_payment_checkouts(id) ON DELETE RESTRICT;
+
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS asset_quote_commitment TEXT;
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS checkout_expires_at TIMESTAMPTZ;
+UPDATE crypto_payment_checkouts
+  SET checkout_expires_at = created_at + INTERVAL '15 minutes'
+  WHERE checkout_expires_at IS NULL;
+ALTER TABLE crypto_payment_checkouts
+  ALTER COLUMN checkout_expires_at SET NOT NULL;
+ALTER TABLE crypto_payment_checkouts
+  ADD COLUMN IF NOT EXISTS failed_pin_attempts SMALLINT NOT NULL DEFAULT 0;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'crypto_payment_checkouts_failed_pin_attempts_valid'
+      AND conrelid = 'crypto_payment_checkouts'::regclass
+  ) THEN
+    ALTER TABLE crypto_payment_checkouts
+      ADD CONSTRAINT crypto_payment_checkouts_failed_pin_attempts_valid
+      CHECK (failed_pin_attempts BETWEEN 0 AND 10);
+  END IF;
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS crypto_payment_checkouts_status_idx
+  ON crypto_payment_checkouts(status, created_at);
 
 ALTER TABLE payment_intents
 ADD COLUMN IF NOT EXISTS channel VARCHAR(16);
@@ -178,6 +308,68 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   CONSTRAINT ledger_entries_amount_positive CHECK (amount > 0),
   CONSTRAINT ledger_entries_balance_non_negative CHECK (balance_after >= 0)
 );
+
+UPDATE crypto_payment_checkouts checkout
+SET payout_reservation_status = 'SETTLED',
+  payout_payer_wallet_id = payout.payer_wallet_id,
+  payout_payee_wallet_id = payout.payee_wallet_id,
+  payout_payer_balance_after = debit.balance_after
+FROM transactions payout
+JOIN ledger_entries debit
+  ON debit.transaction_id = payout.id
+  AND debit.wallet_id = payout.payer_wallet_id
+  AND debit.direction = 'DEBIT'
+WHERE checkout.payout_transaction_id = payout.id
+  AND checkout.payout_reservation_status = 'UNRESERVED';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'crypto_payment_checkouts_reservation_status_valid'
+      AND conrelid = 'crypto_payment_checkouts'::regclass
+  ) THEN
+    ALTER TABLE crypto_payment_checkouts
+      ADD CONSTRAINT crypto_payment_checkouts_reservation_status_valid
+      CHECK (payout_reservation_status IN ('UNRESERVED', 'RESERVED', 'SETTLED'));
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'crypto_payment_checkouts_reservation_data_valid'
+      AND conrelid = 'crypto_payment_checkouts'::regclass
+  ) THEN
+    ALTER TABLE crypto_payment_checkouts
+      ADD CONSTRAINT crypto_payment_checkouts_reservation_data_valid CHECK (
+        (
+          payout_reservation_status = 'UNRESERVED'
+          AND payout_payer_wallet_id IS NULL
+          AND payout_payee_wallet_id IS NULL
+          AND payout_payer_balance_after IS NULL
+        )
+        OR
+        (
+          payout_reservation_status IN ('RESERVED', 'SETTLED')
+          AND withdrawal_id IS NOT NULL
+          AND payout_payer_wallet_id IS NOT NULL
+          AND payout_payee_wallet_id IS NOT NULL
+          AND payout_payer_balance_after IS NOT NULL
+          AND payout_payer_wallet_id <> payout_payee_wallet_id
+        )
+      );
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'crypto_payment_checkouts_settled_transaction_valid'
+      AND conrelid = 'crypto_payment_checkouts'::regclass
+  ) THEN
+    ALTER TABLE crypto_payment_checkouts
+      ADD CONSTRAINT crypto_payment_checkouts_settled_transaction_valid CHECK (
+        (payout_reservation_status = 'SETTLED' AND payout_transaction_id IS NOT NULL)
+        OR (payout_reservation_status <> 'SETTLED' AND payout_transaction_id IS NULL)
+      );
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS internal_transfers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

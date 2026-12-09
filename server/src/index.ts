@@ -29,6 +29,9 @@ import { initializeSchema, seedFixtures } from './schema';
 import tapCardRouter, {
   tapCardErrorHandler,
 } from './tap-card';
+import cryptoPayRouter, {
+  cryptoPayErrorHandler
+} from './crypto-pay';
 import type { AuthenticatedRequest } from './types';
 
 interface WalletRow {
@@ -203,7 +206,12 @@ app.use(
     credentials: false
   })
 );
-app.use(express.json({ limit: '32kb' }));
+app.use(express.json({
+  limit: '32kb',
+  verify: (request, _response, body) => {
+    (request as Request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
+  }
+}));
 
 app.get('/api', (_request, response) => {
   response.json({
@@ -1055,6 +1063,8 @@ app.post(
 
 app.use(tapCardRouter);
 app.use(tapCardErrorHandler);
+app.use(cryptoPayRouter);
+app.use(cryptoPayErrorHandler);
 
 app.get(
   '/api/transactions',
