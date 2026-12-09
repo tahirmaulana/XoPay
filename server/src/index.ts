@@ -16,10 +16,13 @@ import {
 } from './google-auth';
 import {
   authorizeInternalRequest,
+  internalDepositSchema,
   internalWithdrawalSchema
 } from './internal-withdrawal-helpers';
 import {
+  executeInternalDeposit,
   executeInternalWithdrawal,
+  InternalDepositError,
   InternalWithdrawalError
 } from './internal-withdrawals';
 import { initializeSchema, seedFixtures } from './schema';
@@ -260,6 +263,56 @@ app.post(
       });
     } catch (error) {
       if (error instanceof InternalWithdrawalError) {
+        response.status(error.status).json({ error: error.message });
+        return;
+      }
+
+      next(error);
+    }
+  }
+);
+
+app.post(
+  '/api/partner/deposits',
+  async (request, response, next) => {
+    if (!config.INDORAX_WITHDRAWAL_API_KEY) {
+      response.status(503).json({
+        error: 'Indorax deposits are not configured'
+      });
+      return;
+    }
+
+    if (
+      !authorizeInternalRequest(
+        request.headers.authorization,
+        config.INDORAX_WITHDRAWAL_API_KEY
+      )
+    ) {
+      response.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const parsed = internalDepositSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Request tidak valid'
+      });
+      return;
+    }
+
+    try {
+      const transfer = await executeInternalDeposit(
+        parsed.data,
+        config.INDORAX_TREASURY_USERNAME
+      );
+
+      response.status(transfer.replayed ? 200 : 201).json({
+        ok: true,
+        transfer
+      });
+    } catch (error) {
+      if (error instanceof InternalDepositError) {
         response.status(error.status).json({ error: error.message });
         return;
       }

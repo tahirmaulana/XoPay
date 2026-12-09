@@ -15,9 +15,23 @@ export const internalWithdrawalSchema = z.object({
     )
 });
 
+export const internalDepositSchema = z.object({
+  depositId: z.string().uuid(),
+  email: z.string().trim().email().max(254),
+  amount: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .max(16)
+    .refine(
+      (value) => /^\d+$/.test(value) && BigInt(value) <= maxSafeAmount
+    )
+});
+
 export type InternalWithdrawalInput = z.infer<
   typeof internalWithdrawalSchema
 >;
+
+export type InternalDepositInput = z.infer<typeof internalDepositSchema>;
 
 export function normalizeWithdrawalEmail(email: string): string {
   return email.trim().toLowerCase();

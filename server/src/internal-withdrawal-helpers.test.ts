@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   authorizeInternalRequest,
+  internalDepositSchema,
   internalWithdrawalSchema,
   normalizeWithdrawalEmail
 } from './internal-withdrawal-helpers';
@@ -35,6 +36,35 @@ test('validates positive safe-integer withdrawal amounts', () => {
   assert.equal(
     internalWithdrawalSchema.safeParse({
       withdrawalId,
+      email: 'customer@example.com',
+      amount: '0'
+    }).success,
+    false
+  );
+});
+
+test('validates positive safe-integer deposit amounts', () => {
+  const depositId = 'c0a80123-4567-489a-8abc-1234567890ac';
+
+  assert.equal(
+    internalDepositSchema.safeParse({
+      depositId,
+      email: 'customer@example.com',
+      amount: '9007199254740991'
+    }).success,
+    true
+  );
+  assert.equal(
+    internalDepositSchema.safeParse({
+      depositId,
+      email: 'customer@example.com',
+      amount: '9007199254740992'
+    }).success,
+    false
+  );
+  assert.equal(
+    internalDepositSchema.safeParse({
+      depositId,
       email: 'customer@example.com',
       amount: '0'
     }).success,

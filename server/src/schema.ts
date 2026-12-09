@@ -229,7 +229,14 @@ ALTER TABLE wallet_credits
 
 ALTER TABLE wallet_credits
   ADD CONSTRAINT wallet_credits_type_valid
-  CHECK (credit_type IN ('GOOGLE_ONBOARDING', 'INDORAX_WITHDRAWAL'));
+  CHECK (credit_type IN ('GOOGLE_ONBOARDING', 'INDORAX_WITHDRAWAL', 'INDORAX_DEPOSIT'));
+
+ALTER TABLE internal_transfers
+  DROP CONSTRAINT IF EXISTS internal_transfers_type_valid;
+
+ALTER TABLE internal_transfers
+  ADD CONSTRAINT internal_transfers_type_valid
+  CHECK (transfer_type IN ('INDORAX_WITHDRAWAL', 'INDORAX_DEPOSIT'));
 
 CREATE INDEX IF NOT EXISTS payment_intents_payee_created_idx
   ON payment_intents(payee_wallet_id, created_at DESC);

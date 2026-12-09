@@ -270,7 +270,7 @@ Keterangan:
 - `JWT_SECRET`: nilai acak minimal 32 karakter.
 - `QR_SIGNING_SECRET`: nilai acak minimal 32 karakter dan berbeda dari `JWT_SECRET`.
 - `INDORAX_WITHDRAWAL_API_KEY`: shared bearer key acak minimal 32 karakter;
-  gunakan nilai yang sama di backend Indorax. Endpoint withdrawal nonaktif jika
+  gunakan nilai yang sama di backend Indorax. Endpoint partner nonaktif jika
   key tidak diatur.
 - `INDORAX_TREASURY_USERNAME`: username wallet treasury XoPay, default `indorax`.
 - `GOOGLE_CLIENT_ID`: OAuth 2.0 Client ID tipe Web application.
@@ -421,7 +421,7 @@ POST /api/payments
 GET  /api/transactions
 ```
 
-### Public partner withdrawal endpoint
+### Public partner transfer endpoints
 
 ```text
 POST https://xopay-tahir.up.railway.app/api/partner/withdrawals
@@ -443,6 +443,27 @@ mendebit treasury untuk transfer, lalu mengkredit wallet customer dan menulis
 ledger sesuai urutan tersebut. `withdrawalId` menjadi idempotency reference;
 pengulangan dengan detail yang sama mengembalikan hasil sebelumnya. Saldo tetap
 dummy IDR, bukan bukti transfer uang fiat.
+
+Deposit XoPay ke Indorax memakai endpoint publik berikut:
+
+```text
+POST https://xopay-tahir.up.railway.app/api/partner/deposits
+Authorization: Bearer <INDORAX_WITHDRAWAL_API_KEY>
+Content-Type: application/json
+
+{
+  "depositId": "<UUID from Indorax>",
+  "email": "customer@example.com",
+  "amount": "50000"
+}
+```
+
+Email harus cocok dengan tepat satu akun aktif yang memiliki Google identity
+terverifikasi. Dalam satu transaksi database, XoPay mendebit wallet customer,
+mengkredit wallet treasury Indorax, dan mencatat ledger kedua wallet.
+`depositId` menjadi idempotency reference; pengulangan dengan detail yang sama
+mengembalikan hasil sebelumnya. Indorax baru mengkredit saldo customer setelah
+endpoint ini mengonfirmasi transfer selesai.
 
 ## Database
 
