@@ -421,10 +421,10 @@ POST /api/payments
 GET  /api/transactions
 ```
 
-### Indorax server-to-server withdrawal
+### Public partner withdrawal endpoint
 
 ```text
-POST /api/internal/withdrawals
+POST https://xopay-tahir.up.railway.app/api/partner/withdrawals
 Authorization: Bearer <INDORAX_WITHDRAWAL_API_KEY>
 Content-Type: application/json
 
@@ -435,9 +435,10 @@ Content-Type: application/json
 }
 ```
 
-XoPay hanya menerima request backend yang memakai shared key. Email dinormalisasi
-dan harus cocok dengan tepat satu akun aktif yang memiliki Google identity
-terverifikasi. Dalam satu transaksi database, XoPay mengkredit wallet treasury,
+Endpoint ini tersedia melalui domain HTTPS publik XoPay dan hanya menerima
+request backend yang memakai shared key. Email dinormalisasi dan harus cocok
+dengan tepat satu akun aktif yang memiliki Google identity terverifikasi.
+Dalam satu transaksi database, XoPay mengkredit wallet treasury,
 mendebit treasury untuk transfer, lalu mengkredit wallet customer dan menulis
 ledger sesuai urutan tersebut. `withdrawalId` menjadi idempotency reference;
 pengulangan dengan detail yang sama mengembalikan hasil sebelumnya. Saldo tetap
@@ -479,10 +480,10 @@ Tabel utama:
 
 ### Railway API
 
-Create a Railway service named `xopay-api`. Deploy the `server/` directory as
-the source root so Railway detects `server/Dockerfile`. Configure the service
-health check path as `/api/health` and add the public domain
-`xopay-tahir.up.railway.app`. Keep the initial replica count at one because the
+The production Railway service is named `xopay-tahir` and builds from the
+repository root using [`Dockerfile`](./Dockerfile), which packages both the web
+app and API. Its public API domain is `xopay-tahir.up.railway.app`; the service
+health check path is `/api/health`. Keep the replica count at one because the
 current server initializes and updates the database schema during startup.
 
 Configure these variables in the Railway service before its first deployment:
@@ -518,13 +519,12 @@ Deploy manually from Git Bash at the repository root:
 npm install --global @railway/cli
 railway login
 railway link
-railway up ./server --path-as-root --service xopay-api
+railway up --service xopay-tahir
 ```
 
 During `railway link`, select the XoPay Railway project and its `production`
 environment. The CLI uses the interactive Railway login; do not put a Railway
-API token in `server/.env`. The deploy command uploads only `server/`, where
-Railway builds the standalone backend image.
+API token in `server/.env`.
 
 ### Production health check
 

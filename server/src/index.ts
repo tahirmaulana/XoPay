@@ -220,7 +220,7 @@ app.get('/api/health', async (_request, response, next) => {
 });
 
 app.post(
-  '/api/internal/withdrawals',
+  '/api/partner/withdrawals',
   async (request, response, next) => {
     if (!config.INDORAX_WITHDRAWAL_API_KEY) {
       response.status(503).json({
