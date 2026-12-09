@@ -365,7 +365,7 @@ async function requirePaymentAcknowledgements(
   paymentId: string,
   requiredEventTypes: string[],
   context: string
-): Promise<void> {
+): Promise<any[]> {
   let events: any[];
   try {
     events = await getVerifiedPaymentEvents(kit, sdk, paymentId);
@@ -382,6 +382,7 @@ async function requirePaymentAcknowledgements(
       `DOOIT ${context} acknowledgement is pending: ${missing.join(', ')}.`
     );
   }
+  return events;
 }
 
 function getWebhookReceiverUrl(): string {
@@ -1111,19 +1112,29 @@ router.get('/api/crypto-payments/checkouts/:checkoutId', async (request, respons
       const { kit, sdk } = await getDooitPspKit();
       const payment = await kit.getPayment(checkout.dooit_payment_id);
       if (payment.custodyState === 'REFUNDED') {
-        await requirePaymentAcknowledgements(
+        const requiredEvents = [
+          'payment.created',
+          'payment.asset_terms_completed',
+          'payment.user_authorized',
+          'payment.locked',
+          'payment.resolved'
+        ];
+        const events = await requirePaymentAcknowledgements(
           kit,
           sdk,
           payment.paymentId,
-          [
-            'payment.created',
-            'payment.asset_terms_completed',
-            'payment.user_authorized',
-            'payment.locked',
-            'payment.resolved'
-          ],
+          requiredEvents,
           'refunded asset-to-fiat lifecycle'
         );
+        if (events.some((event) => event.eventType === 'payment.claimable')) {
+          await requirePaymentAcknowledgements(
+            kit,
+            sdk,
+            payment.paymentId,
+            [...requiredEvents.slice(0, -1), 'payment.claimable', 'payment.resolved'],
+            'claimable refunded asset-to-fiat lifecycle'
+          );
+        }
         checkout = await transaction(async (client) => {
           const failed = await client.query<CheckoutRow>(
             `
@@ -1154,21 +1165,31 @@ router.get('/api/crypto-payments/checkouts/:checkoutId', async (request, respons
       const { kit, sdk } = await getDooitPspKit();
       const payment = await kit.getPayment(checkout.dooit_payment_id);
       if (payment.custodyState === 'RELEASED') {
-        await requirePaymentAcknowledgements(
+        const requiredEvents = [
+          'payment.created',
+          'payment.asset_terms_completed',
+          'payment.user_authorized',
+          'payment.locked',
+          'payment.fiat_held',
+          'payment.fact.accepted',
+          'payment.resolved'
+        ];
+        const events = await requirePaymentAcknowledgements(
           kit,
           sdk,
           payment.paymentId,
-          [
-            'payment.created',
-            'payment.asset_terms_completed',
-            'payment.user_authorized',
-            'payment.locked',
-            'payment.fiat_held',
-            'payment.fact.accepted',
-            'payment.resolved'
-          ],
+          requiredEvents,
           'resolved asset-to-fiat lifecycle'
         );
+        if (events.some((event) => event.eventType === 'payment.claimable')) {
+          await requirePaymentAcknowledgements(
+            kit,
+            sdk,
+            payment.paymentId,
+            [...requiredEvents.slice(0, -1), 'payment.claimable', 'payment.resolved'],
+            'claimable resolved asset-to-fiat lifecycle'
+          );
+        }
         const completed = await query<CheckoutRow>(
           `
             UPDATE crypto_payment_checkouts
