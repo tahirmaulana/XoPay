@@ -22,6 +22,7 @@ authenticated XoPay routes; browser clients use the INDORAX API routes.
 
 | Purpose | SmartDooit INDORAX | XoPay |
 | --- | --- | --- |
+| Validate one-button QRIS flow | `POST /api/protocol/cryptopay/qris/authorizations` | `POST /api/protocol/cryptopay/qris/authorizations` |
 | Resolve scanned QR | `POST /api/dasp/cryptopay/qris/resolve` | `POST /api/psp/cryptopay/qris/resolve` |
 | Process payment | `POST /api/dasp/cryptopay/qris/payments` | `POST /api/psp/cryptopay/qris/payments` |
 | Check payment after interrupted response | `GET /api/dasp/cryptopay/qris/payments/:paymentReference` | `GET /api/psp/cryptopay/qris/payments/:paymentReference` |
@@ -44,6 +45,19 @@ amount with the same reference returns the original completed payment without
 another debit. Reusing the reference for a different payment is rejected.
 The status route is scoped to the authenticated payer and returns `404` when
 that reference has no completed QRIS payment.
+
+The authorization route validates the authenticated XoPay payer and active QR
+payment intent before the one-button flow starts. Its request contains the
+authorization UUID, payment intent, IDR amount, payee username, USDC sell
+estimate, quote snapshot, and linked Dynamic wallet address. It does not accept
+the transaction PIN or execute a payment. The USDC transfer still uses the
+existing Dynamic wallet transaction confirmation; the PIN is sent to XoPay
+only by the final QRIS payment route.
+
+The authorization route is a session-authenticated preflight, not a separate
+wallet-message signature or a persisted authorization record. It leaves the
+existing sell, withdrawal, and payment routes and their authentication checks
+unchanged.
 
 The native `/api/qr/resolve` and `/api/payments` routes remain available and
 retain their existing behavior. QRIS payments are stored as

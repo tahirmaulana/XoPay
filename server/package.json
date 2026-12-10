@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "test": "node --import tsx --test src/internal-withdrawal-helpers.test.ts src/crypto-pay-helpers.test.ts src/smartdooit/dasp-routes.test.ts",
+    "test": "node --import tsx --test src/internal-withdrawal-helpers.test.ts src/crypto-pay-helpers.test.ts src/smartdooit/dasp-routes.test.ts src/smartdooit/qris-authorizations.test.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

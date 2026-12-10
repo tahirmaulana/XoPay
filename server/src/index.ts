@@ -33,6 +33,9 @@ import cryptoPayRouter, {
   cryptoPayErrorHandler
 } from './crypto-pay';
 import { smartDooitDaspRouter } from './smartdooit/dasp-routes';
+import {
+  smartDooitQrisAuthorizationRouter
+} from './smartdooit/qris-authorizations';
 import { getSmartDooitTransactionDescription } from './smartdooit/history';
 import type { AuthenticatedRequest } from './types';
 
@@ -337,6 +340,7 @@ app.post(
 );
 
 app.use(smartDooitDaspRouter);
+app.use(smartDooitQrisAuthorizationRouter);
 
 app.post('/api/auth/login', async (request, response, next) => {
   try {
