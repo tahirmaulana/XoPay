@@ -65,9 +65,11 @@ treasury wallet, and credits the verified customer wallet in one XoPay database
 transaction. The deposit route records `DASP_DEPOSIT` and applies the
 corresponding customer debit and treasury credit.
 
-XoPay transaction history displays DASP withdrawals as
-`CryptoPay: withdrawal dari Indorax`. Native transfers retain their existing
-history labels.
+XoPay history labels DASP withdrawals from the logged-in account's perspective:
+the treasury sees `CryptoPay: withdrawal ke {nama akun penerima}`, while the
+recipient sees `CryptoPay: withdrawal dari {nama treasury}`. The counterparty
+name comes from the account at the other end of the transfer. Native transfers
+retain their existing history labels.
 
 The accepted DASP transfer and credit types are defined in
 `server/src/schema.ts`; `initializeSchema()` applies those constraints during

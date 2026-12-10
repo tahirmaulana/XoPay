@@ -198,13 +198,37 @@ test('DASP routes reject unauthorized and invalid requests before processing', a
   assert.equal(calls, 0);
 });
 
-test('DASP withdrawal transactions have the requested XoPay history label', () => {
+test('DASP withdrawal history labels reflect each account perspective', () => {
   assert.equal(
-    getSmartDooitTransactionDescription('DASP_WITHDRAWAL'),
+    getSmartDooitTransactionDescription(
+      'DASP_WITHDRAWAL',
+      'OUTGOING',
+      'Customer Name'
+    ),
+    'CryptoPay: withdrawal ke Customer Name'
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'DASP_WITHDRAWAL',
+      'INCOMING',
+      'Indorax'
+    ),
     'CryptoPay: withdrawal dari Indorax'
   );
   assert.equal(
-    getSmartDooitTransactionDescription('INDORAX_WITHDRAWAL'),
+    getSmartDooitTransactionDescription(
+      'INDORAX_WITHDRAWAL',
+      'OUTGOING',
+      'Customer Name'
+    ),
+    null
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'DASP_DEPOSIT',
+      'OUTGOING',
+      'Indorax'
+    ),
     null
   );
 });

@@ -1137,30 +1137,36 @@ app.get(
       );
 
       response.json({
-        transactions: result.rows.map((row) => ({
-          id: row.id,
-          at: row.created_at.getTime(),
-          createdAt: row.created_at,
-          amount: Number(row.amount),
-          status: row.status,
-          from: row.payer_wallet_id,
-          to: row.payee_wallet_id,
-          direction:
-            row.payer_wallet_id === auth.walletId ? 'OUTGOING' : 'INCOMING',
-          description: getSmartDooitTransactionDescription(
-            row.transfer_type
-          ),
-          counterparty:
-            row.payer_wallet_id === auth.walletId
-              ? {
-                  username: row.payee_username,
-                  displayName: row.payee_display_name
-                }
-              : {
-                  username: row.payer_username,
-                  displayName: row.payer_display_name
-                }
-        }))
+        transactions: result.rows.map((row) => {
+          const outgoing = row.payer_wallet_id === auth.walletId;
+          const direction = outgoing ? 'OUTGOING' : 'INCOMING';
+          const counterparty = outgoing
+            ? {
+                username: row.payee_username,
+                displayName: row.payee_display_name
+              }
+            : {
+                username: row.payer_username,
+                displayName: row.payer_display_name
+              };
+
+          return {
+            id: row.id,
+            at: row.created_at.getTime(),
+            createdAt: row.created_at,
+            amount: Number(row.amount),
+            status: row.status,
+            from: row.payer_wallet_id,
+            to: row.payee_wallet_id,
+            direction,
+            description: getSmartDooitTransactionDescription(
+              row.transfer_type,
+              direction,
+              counterparty.displayName
+            ),
+            counterparty
+          };
+        })
       });
     } catch (error) {
       next(error);

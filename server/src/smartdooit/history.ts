@@ -1,7 +1,12 @@
 export function getSmartDooitTransactionDescription(
-  transferType: string | null
+  transferType: string | null,
+  direction: 'OUTGOING' | 'INCOMING',
+  counterpartyDisplayName: string
 ): string | null {
-  return transferType === 'DASP_WITHDRAWAL'
-    ? 'CryptoPay: withdrawal dari Indorax'
-    : null;
+  if (transferType !== 'DASP_WITHDRAWAL') {
+    return null;
+  }
+
+  const relation = direction === 'OUTGOING' ? 'ke' : 'dari';
+  return `CryptoPay: withdrawal ${relation} ${counterpartyDisplayName}`;
 }

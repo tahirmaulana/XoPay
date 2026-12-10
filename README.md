@@ -478,8 +478,10 @@ Content-Type: application/json
 Body withdrawal menggunakan `withdrawalId`, `email`, dan `amount`; body deposit
 menggunakan `depositId`, `email`, dan `amount`. Kedua route memakai verifikasi
 email dan idempotency reference yang sama dengan route partner. Transfer
-withdrawal diberi tipe `DASP_WITHDRAWAL`, sehingga aktivitas XoPay menampilkan
-`CryptoPay: withdrawal dari Indorax`; route native tetap memakai tipe lama.
+withdrawal diberi tipe `DASP_WITHDRAWAL`; pada riwayat, treasury melihat
+`CryptoPay: withdrawal ke <nama akun penerima>` dan penerima melihat
+`CryptoPay: withdrawal dari <nama treasury>`. Route native tetap memakai tipe
+dan label lama.
 Panduan adapter lengkap tersedia di
 [`server/src/smartdooit/smartdooit.md`](server/src/smartdooit/smartdooit.md).
 
