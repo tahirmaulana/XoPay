@@ -11,6 +11,7 @@ server/dist/
 
 # Local context snapshots
 .context/
+.local/
 
 # Environment variables and credentials
 .env
