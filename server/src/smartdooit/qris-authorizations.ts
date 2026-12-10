@@ -38,12 +38,13 @@ const defaultDependencies: SmartDooitQrisAuthorizationDependencies = {
         SELECT
           i.id,
           i.payee_wallet_id,
-          w.username AS payee_username,
+          u.username AS payee_username,
           i.fixed_amount::TEXT,
           i.status,
           i.expires_at
         FROM payment_intents i
         JOIN wallets w ON w.id = i.payee_wallet_id
+        JOIN users u ON u.id = w.user_id
         WHERE i.id = $1
         LIMIT 1
       `,
