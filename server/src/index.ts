@@ -36,6 +36,13 @@ import { smartDooitDaspRouter } from './smartdooit/dasp-routes';
 import {
   smartDooitQrisAuthorizationRouter
 } from './smartdooit/qris-authorizations';
+import {
+  smartDooitGpnDebitAuthorizationRouter
+} from './smartdooit/gpn-debit-authorizations';
+import {
+  smartDooitGpnDebitErrorHandler,
+  smartDooitGpnDebitRouter
+} from './smartdooit/gpn-debit';
 import { getSmartDooitTransactionDescription } from './smartdooit/history';
 import type { AuthenticatedRequest } from './types';
 
@@ -341,6 +348,7 @@ app.post(
 
 app.use(smartDooitDaspRouter);
 app.use(smartDooitQrisAuthorizationRouter);
+app.use(smartDooitGpnDebitAuthorizationRouter);
 
 app.post('/api/auth/login', async (request, response, next) => {
   try {
@@ -1266,6 +1274,8 @@ app.get(
   }
 );
 
+app.use(smartDooitGpnDebitRouter);
+app.use(smartDooitGpnDebitErrorHandler);
 app.use(tapCardRouter);
 app.use(tapCardErrorHandler);
 app.use(cryptoPayRouter);

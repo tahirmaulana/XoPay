@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS tap_cards (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   card_fingerprint TEXT NOT NULL UNIQUE,
   card_last4 VARCHAR(4) NOT NULL,
+  service_name VARCHAR(32) NOT NULL DEFAULT 'native',
   status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
   registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_used_at TIMESTAMPTZ,
@@ -91,12 +92,26 @@ CREATE TABLE IF NOT EXISTS tap_cards (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT tap_cards_status_valid
-    CHECK (status IN ('ACTIVE', 'INACTIVE'))
+    CHECK (status IN ('ACTIVE', 'INACTIVE')),
+  CONSTRAINT tap_cards_service_name_valid
+    CHECK (service_name IN ('native', 'gpn-debit'))
 );
 
+ALTER TABLE tap_cards
+  ADD COLUMN IF NOT EXISTS service_name VARCHAR(32) NOT NULL DEFAULT 'native';
+UPDATE tap_cards
+  SET service_name = 'native'
+  WHERE service_name = 'NATIVE';
+ALTER TABLE tap_cards
+  DROP CONSTRAINT IF EXISTS tap_cards_service_name_valid;
+ALTER TABLE tap_cards
+  ADD CONSTRAINT tap_cards_service_name_valid
+  CHECK (service_name IN ('native', 'gpn-debit'));
+
+DROP INDEX IF EXISTS tap_cards_one_active_per_user_idx;
 CREATE UNIQUE INDEX IF NOT EXISTS
 tap_cards_one_active_per_user_idx
-ON tap_cards(user_id)
+ON tap_cards(user_id, service_name)
 WHERE status = 'ACTIVE';
 
 CREATE INDEX IF NOT EXISTS tap_cards_user_idx
@@ -312,6 +327,27 @@ ALTER TABLE transactions
 CREATE UNIQUE INDEX IF NOT EXISTS transactions_payment_reference_unique
   ON transactions(payment_reference)
   WHERE payment_reference IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS gpn_debit_payment_requests (
+  payment_reference UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  payment_intent_id UUID NOT NULL UNIQUE
+    REFERENCES payment_intents(id) ON DELETE RESTRICT,
+  payer_card_id UUID NOT NULL REFERENCES tap_cards(id) ON DELETE RESTRICT,
+  status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  transaction_id UUID UNIQUE REFERENCES transactions(id) ON DELETE RESTRICT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT gpn_debit_payment_requests_status_valid
+    CHECK (status IN ('PENDING', 'COMPLETED', 'EXPIRED')),
+  CONSTRAINT gpn_debit_payment_requests_transaction_valid
+    CHECK (
+      (status = 'COMPLETED' AND transaction_id IS NOT NULL)
+      OR (status <> 'COMPLETED' AND transaction_id IS NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS gpn_debit_payment_requests_card_status_idx
+  ON gpn_debit_payment_requests(payer_card_id, status, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

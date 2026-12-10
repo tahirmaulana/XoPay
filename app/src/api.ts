@@ -218,6 +218,19 @@ export const api = {
       } | null;
     }>('/me/tap-card'),
 
+  myGpnDebitTapCard: () =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        serviceName: 'gpn-debit';
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      } | null;
+    }>('/me/tap-card/gpn-debit'),
+
   registerTapCard: (cardIdentifier: string) =>
     request<{
       card: {
@@ -233,6 +246,22 @@ export const api = {
       body: JSON.stringify({ cardIdentifier }),
     }),
 
+  registerGpnDebitTapCard: (cardIdentifier: string) =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        serviceName: 'gpn-debit';
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      };
+    }>('/me/tap-card/gpn-debit/register', {
+      method: 'POST',
+      body: JSON.stringify({ cardIdentifier }),
+    }),
+
   deactivateTapCard: () =>
     request<{
       card: {
@@ -244,6 +273,21 @@ export const api = {
         deactivatedAt: string | null;
       } | null;
     }>('/me/tap-card/deactivate', {
+      method: 'POST',
+    }),
+
+  deactivateGpnDebitTapCard: () =>
+    request<{
+      card: {
+        id: string;
+        last4: string;
+        serviceName: 'gpn-debit';
+        status: 'ACTIVE' | 'INACTIVE';
+        registeredAt: string;
+        lastUsedAt: string | null;
+        deactivatedAt: string | null;
+      } | null;
+    }>('/me/tap-card/gpn-debit/deactivate', {
       method: 'POST',
     }),
 
@@ -277,6 +321,53 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+
+  createGpnDebitTapCardRequest: (input: {
+    paymentIntentId: string;
+    cardIdentifier: string;
+  }) =>
+    request<{
+      request: {
+        paymentReference: string;
+        paymentIntent: {
+          id: string;
+          payee: {
+            username: string;
+            displayName: string;
+          };
+          amount: number;
+          expiresAt: string;
+        };
+        payer: {
+          username: string;
+          displayName: string;
+        };
+        card: {
+          last4: string;
+          serviceName: 'gpn-debit';
+        };
+        status: 'PENDING' | 'COMPLETED' | 'EXPIRED';
+      } | null;
+    }>('/psp/cryptopay/gpn-debit/resolve', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getGpnDebitTapCardPaymentStatus: (paymentReference: string) =>
+    request<{
+      paymentReference: string;
+      status: 'PENDING' | 'COMPLETED' | 'EXPIRED' | 'NOT_FOUND';
+      transaction?: {
+        id: string;
+        amount: number;
+        status: 'COMPLETED';
+        createdAt: string;
+      };
+      payer?: Wallet;
+      payee?: Wallet;
+    }>(
+      `/psp/cryptopay/gpn-debit/payments/${encodeURIComponent(paymentReference)}`,
+    ),
 
   payByTapCard: (input: {
     paymentIntentId: string;

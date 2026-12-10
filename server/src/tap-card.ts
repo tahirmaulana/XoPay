@@ -6,6 +6,7 @@ import {
   type Response,
   Router,
 } from 'express';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { requireAuth } from './auth';
 import { config } from './config';
@@ -18,6 +19,7 @@ interface TapCardRow {
   id: string;
   user_id: string;
   card_last4: string;
+  service_name: 'native' | 'gpn-debit';
   status: 'ACTIVE' | 'INACTIVE';
   registered_at: Date;
   last_used_at: Date | null;
@@ -45,7 +47,9 @@ interface PayerCardRow {
   payer_balance: string;
 }
 
-class TapCardError extends Error {
+type TapCardServiceName = TapCardRow['service_name'];
+
+export class TapCardError extends Error {
   constructor(
     public readonly status: number,
     message: string,
@@ -104,7 +108,17 @@ function requireRequestAuth(request: AuthenticatedRequest) {
   return request.auth;
 }
 
-function cardFingerprint(cardIdentifier: string): string {
+function getTapCardServiceName(service: unknown): TapCardServiceName {
+  if (service === undefined) {
+    return 'native';
+  }
+  if (service === 'gpn-debit') {
+    return 'gpn-debit';
+  }
+  throw new TapCardError(404, 'Layanan Tap Card tidak ditemukan');
+}
+
+export function cardFingerprint(cardIdentifier: string): string {
   return createHmac('sha256', config.QR_SIGNING_SECRET)
     .update('xopay:tap-card:v1:')
     .update(cardIdentifier.trim())
@@ -125,7 +139,8 @@ async function resolvePayerCard(
     query: typeof query;
   },
   fingerprint: string,
-  lock = false
+  lock = false,
+  serviceName: TapCardServiceName = 'native'
 ): Promise<PayerCardRow | null> {
   const result = await executor.query<PayerCardRow>(
     `
@@ -145,13 +160,175 @@ async function resolvePayerCard(
         ON w.user_id = u.id
        AND w.currency = 'IDR'
       WHERE tc.card_fingerprint = $1
+        AND tc.service_name = $2
       LIMIT 1
       ${lock ? 'FOR UPDATE OF tc, u, w' : ''}
     `,
-    [fingerprint]
+    [fingerprint, serviceName]
   );
 
   return result.rows[0] ?? null;
+}
+
+export async function settleTapCardPayment(
+  client: PoolClient,
+  input: {
+    paymentIntentId: string;
+    payerWalletId: string;
+    payeeWalletId: string;
+    payerCardId: string;
+    amount: number;
+    paymentReference?: string;
+    transactionType?: string;
+  }
+): Promise<{
+  transaction: {
+    id: string;
+    amount: number;
+    status: 'COMPLETED';
+    createdAt: Date;
+  };
+  payerBalance: number;
+  payeeBalance: number;
+}> {
+  const walletIds = [input.payerWalletId, input.payeeWalletId].sort();
+  const walletResult = await client.query<{
+    id: string;
+    balance: string;
+  }>(
+    `
+      SELECT id, balance::TEXT
+      FROM wallets
+      WHERE id = ANY($1::UUID[])
+      ORDER BY id
+      FOR UPDATE
+    `,
+    [walletIds]
+  );
+  const balances = new Map(
+    walletResult.rows.map((wallet) => [
+      wallet.id,
+      Number(wallet.balance)
+    ])
+  );
+  const payerBalance = balances.get(input.payerWalletId);
+  const payeeBalance = balances.get(input.payeeWalletId);
+  if (
+    payerBalance === undefined ||
+    payeeBalance === undefined
+  ) {
+    throw new TapCardError(404, 'Wallet tidak ditemukan');
+  }
+  if (payerBalance < input.amount) {
+    throw new TapCardError(
+      409,
+      'Saldo tidak mencukupi',
+      {
+        code: 'INSUFFICIENT_BALANCE',
+        amount: input.amount,
+        availableBalance: payerBalance,
+        shortfall: input.amount - payerBalance
+      }
+    );
+  }
+
+  const payerBalanceAfter = payerBalance - input.amount;
+  const payeeBalanceAfter = payeeBalance + input.amount;
+  await client.query(
+    `
+      UPDATE wallets
+      SET
+        balance = CASE
+          WHEN id = $1 THEN $3::BIGINT
+          WHEN id = $2 THEN $4::BIGINT
+        END,
+        version = version + 1,
+        updated_at = NOW()
+      WHERE id IN ($1, $2)
+    `,
+    [
+      input.payerWalletId,
+      input.payeeWalletId,
+      payerBalanceAfter,
+      payeeBalanceAfter
+    ]
+  );
+
+  const inserted = await client.query<{
+    id: string;
+    created_at: Date;
+  }>(
+    `
+      INSERT INTO transactions (
+        payment_intent_id,
+        payer_wallet_id,
+        payee_wallet_id,
+        amount,
+        payment_reference,
+        transaction_type
+      )
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING id, created_at
+    `,
+    [
+      input.paymentIntentId,
+      input.payerWalletId,
+      input.payeeWalletId,
+      input.amount,
+      input.paymentReference ?? null,
+      input.transactionType ?? null
+    ]
+  );
+  const transactionRow = inserted.rows[0];
+  if (!transactionRow) {
+    throw new Error('Transaksi Tap Card gagal dibuat');
+  }
+
+  await client.query(
+    `
+      INSERT INTO ledger_entries (
+        transaction_id,
+        wallet_id,
+        direction,
+        amount,
+        balance_after
+      )
+      VALUES
+        ($1, $2, 'DEBIT', $4, $5),
+        ($1, $3, 'CREDIT', $4, $6)
+    `,
+    [
+      transactionRow.id,
+      input.payerWalletId,
+      input.payeeWalletId,
+      input.amount,
+      payerBalanceAfter,
+      payeeBalanceAfter
+    ]
+  );
+  await client.query(
+    `UPDATE payment_intents SET status = 'PAID', paid_at = NOW() WHERE id = $1`,
+    [input.paymentIntentId]
+  );
+  await client.query(
+    `
+      UPDATE tap_cards
+      SET last_used_at = NOW(), updated_at = NOW()
+      WHERE id = $1
+    `,
+    [input.payerCardId]
+  );
+
+  return {
+    transaction: {
+      id: transactionRow.id,
+      amount: input.amount,
+      status: 'COMPLETED',
+      createdAt: transactionRow.created_at
+    },
+    payerBalance: payerBalanceAfter,
+    payeeBalance: payeeBalanceAfter
+  };
 }
 
 function publicTapCard(card: TapCardRow | undefined) {
@@ -162,6 +339,7 @@ function publicTapCard(card: TapCardRow | undefined) {
   return {
     id: card.id,
     last4: card.card_last4,
+    serviceName: card.service_name,
     status: card.status,
     registeredAt: card.registered_at,
     lastUsedAt: card.last_used_at,
@@ -170,7 +348,7 @@ function publicTapCard(card: TapCardRow | undefined) {
 }
 
 router.get(
-  '/api/me/tap-card',
+  ['/api/me/tap-card', '/api/me/tap-card/:serviceName'],
   requireAuth,
   async (
     request: AuthenticatedRequest,
@@ -179,6 +357,9 @@ router.get(
   ) => {
     try {
       const auth = requireRequestAuth(request);
+      const serviceName = getTapCardServiceName(
+        request.params.serviceName
+      );
 
       const result = await query<TapCardRow>(
         `
@@ -186,16 +367,17 @@ router.get(
             id,
             user_id,
             card_last4,
+            service_name,
             status,
             registered_at,
             last_used_at,
             deactivated_at
           FROM tap_cards
-          WHERE user_id = $1
+          WHERE user_id = $1 AND service_name = $2
           ORDER BY created_at DESC
           LIMIT 1
         `,
-        [auth.userId]
+        [auth.userId, serviceName]
       );
 
       response.json({
@@ -208,7 +390,7 @@ router.get(
 );
 
 router.post(
-  '/api/me/tap-card/register',
+  ['/api/me/tap-card/register', '/api/me/tap-card/:serviceName/register'],
   requireAuth,
   async (
     request: AuthenticatedRequest,
@@ -217,6 +399,9 @@ router.post(
   ) => {
     try {
       const auth = requireRequestAuth(request);
+      const serviceName = getTapCardServiceName(
+        request.params.serviceName
+      );
       const input = parseBody(
         cardIdentifierSchema,
         request.body
@@ -229,9 +414,10 @@ router.post(
       const card = await transaction(async (client) => {
         const cardOwner = await client.query<{
           user_id: string;
+          service_name: TapCardServiceName;
         }>(
           `
-            SELECT user_id
+            SELECT user_id, service_name
             FROM tap_cards
             WHERE card_fingerprint = $1
             LIMIT 1
@@ -244,11 +430,12 @@ router.post(
 
         if (
           existingOwner &&
-          existingOwner.user_id !== auth.userId
+          (existingOwner.user_id !== auth.userId ||
+            existingOwner.service_name !== serviceName)
         ) {
           throw new TapCardError(
             409,
-            'Kartu sudah terhubung ke akun XoPay lain'
+            'Kartu sudah terhubung ke layanan Tap Card lain'
           );
         }
 
@@ -262,9 +449,10 @@ router.post(
             WHERE
               user_id = $1
               AND status = 'ACTIVE'
+              AND service_name = $3
               AND card_fingerprint <> $2
           `,
-          [auth.userId, fingerprint]
+          [auth.userId, fingerprint, serviceName]
         );
 
         const result = await client.query<TapCardRow>(
@@ -273,6 +461,7 @@ router.post(
               user_id,
               card_fingerprint,
               card_last4,
+              service_name,
               status,
               registered_at,
               deactivated_at,
@@ -282,6 +471,7 @@ router.post(
               $1,
               $2,
               $3,
+              $4,
               'ACTIVE',
               NOW(),
               NULL,
@@ -291,12 +481,14 @@ router.post(
             DO UPDATE SET
               status = 'ACTIVE',
               card_last4 = EXCLUDED.card_last4,
+              service_name = EXCLUDED.service_name,
               deactivated_at = NULL,
               updated_at = NOW()
             RETURNING
               id,
               user_id,
               card_last4,
+              service_name,
               status,
               registered_at,
               last_used_at,
@@ -306,6 +498,7 @@ router.post(
             auth.userId,
             fingerprint,
             cardLast4(input.cardIdentifier),
+            serviceName,
           ]
         );
 
@@ -338,7 +531,7 @@ router.post(
 );
 
 router.post(
-  '/api/me/tap-card/deactivate',
+  ['/api/me/tap-card/deactivate', '/api/me/tap-card/:serviceName/deactivate'],
   requireAuth,
   async (
     request: AuthenticatedRequest,
@@ -347,6 +540,9 @@ router.post(
   ) => {
     try {
       const auth = requireRequestAuth(request);
+      const serviceName = getTapCardServiceName(
+        request.params.serviceName
+      );
 
       const result = await query<TapCardRow>(
         `
@@ -357,17 +553,19 @@ router.post(
             updated_at = NOW()
           WHERE
             user_id = $1
+            AND service_name = $2
             AND status = 'ACTIVE'
           RETURNING
             id,
             user_id,
             card_last4,
+            service_name,
             status,
             registered_at,
             last_used_at,
             deactivated_at
         `,
-        [auth.userId]
+        [auth.userId, serviceName]
       );
 
       response.json({
@@ -702,180 +900,24 @@ router.post(
           );
         }
 
-        const walletIds = [
-          payer.payer_wallet_id,
-          auth.walletId,
-        ].sort();
-
-        const walletResult = await client.query<{
-          id: string;
-          balance: string;
-        }>(
-          `
-            SELECT id, balance::TEXT
-            FROM wallets
-            WHERE id = ANY($1::UUID[])
-            ORDER BY id
-            FOR UPDATE
-          `,
-          [walletIds]
-        );
-
-        const balances = new Map(
-          walletResult.rows.map((wallet) => [
-            wallet.id,
-            Number(wallet.balance),
-          ])
-        );
-
-        const payerBalance = balances.get(
-          payer.payer_wallet_id
-        );
-        const payeeBalance = balances.get(
-          auth.walletId
-        );
-
-        if (
-          payerBalance === undefined ||
-          payeeBalance === undefined
-        ) {
-          throw new TapCardError(
-            404,
-            'Wallet tidak ditemukan'
-          );
-        }
-
         const amount = Number(intent.fixed_amount);
-
-        if (payerBalance < amount) {
-          throw new TapCardError(
-            409,
-            'Saldo tidak mencukupi',
-            {
-              code: 'INSUFFICIENT_BALANCE',
-              amount,
-              availableBalance: payerBalance,
-              shortfall: amount - payerBalance,
-            }
-          );
-        }
-
-        const payerBalanceAfter =
-          payerBalance - amount;
-        const payeeBalanceAfter =
-          payeeBalance + amount;
-
-        await client.query(
-          `
-            UPDATE wallets
-            SET
-              balance = CASE
-                WHEN id = $1 THEN $3::BIGINT
-                WHEN id = $2 THEN $4::BIGINT
-              END,
-              version = version + 1,
-              updated_at = NOW()
-            WHERE id IN ($1, $2)
-          `,
-          [
-            payer.payer_wallet_id,
-            auth.walletId,
-            payerBalanceAfter,
-            payeeBalanceAfter,
-          ]
-        );
-
-        const transactionResult = await client.query<{
-          id: string;
-          created_at: Date;
-        }>(
-          `
-            INSERT INTO transactions (
-              payment_intent_id,
-              payer_wallet_id,
-              payee_wallet_id,
-              amount
-            )
-            VALUES ($1, $2, $3, $4)
-            RETURNING id, created_at
-          `,
-          [
-            intent.id,
-            payer.payer_wallet_id,
-            auth.walletId,
-            amount,
-          ]
-        );
-
-        const completedTransaction =
-          transactionResult.rows[0];
-
-        if (!completedTransaction) {
-          throw new Error(
-            'Transaction Tap Card gagal dibuat'
-          );
-        }
-
-        await client.query(
-          `
-            INSERT INTO ledger_entries (
-              transaction_id,
-              wallet_id,
-              direction,
-              amount,
-              balance_after
-            )
-            VALUES
-              ($1, $2, 'DEBIT', $4, $5),
-              ($1, $3, 'CREDIT', $4, $6)
-          `,
-          [
-            completedTransaction.id,
-            payer.payer_wallet_id,
-            auth.walletId,
-            amount,
-            payerBalanceAfter,
-            payeeBalanceAfter,
-          ]
-        );
-
-        await client.query(
-          `
-            UPDATE payment_intents
-            SET
-              status = 'PAID',
-              paid_at = NOW()
-            WHERE id = $1
-          `,
-          [intent.id]
-        );
-
-        await client.query(
-          `
-            UPDATE tap_cards
-            SET
-              last_used_at = NOW(),
-              updated_at = NOW()
-            WHERE id = $1
-          `,
-          [payer.card_id]
-        );
+        const settlement = await settleTapCardPayment(client, {
+          paymentIntentId: intent.id,
+          payerWalletId: payer.payer_wallet_id,
+          payeeWalletId: auth.walletId,
+          payerCardId: payer.card_id,
+          amount
+        });
 
         return {
-          transaction: {
-            id: completedTransaction.id,
-            amount,
-            status: 'COMPLETED' as const,
-            createdAt:
-              completedTransaction.created_at,
-          },
+          transaction: settlement.transaction,
           payer: {
             id: payer.payer_wallet_id,
             username: payer.payer_username,
             name: payer.payer_display_name,
             displayName:
               payer.payer_display_name,
-            balance: payerBalanceAfter,
+            balance: settlement.payerBalance,
             currency: 'IDR' as const,
           },
           payee: {
@@ -883,7 +925,7 @@ router.post(
             username: auth.username,
             name: auth.displayName,
             displayName: auth.displayName,
-            balance: payeeBalanceAfter,
+            balance: settlement.payeeBalance,
             currency: 'IDR' as const,
           },
         };

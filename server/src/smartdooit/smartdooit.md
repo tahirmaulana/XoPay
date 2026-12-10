@@ -60,12 +60,53 @@ existing sell, withdrawal, and payment routes and their authentication checks
 unchanged.
 
 The native `/api/qr/resolve` and `/api/payments` routes remain available and
-retain their existing behavior. QRIS payments are stored as
-`QRIS_PAYMENT` transactions and appear in XoPay history as
-`CryptoPay: pembayaran ke {username}` for the payer. The QRIS flow withdraws
+retain their existing behavior. QRIS and GPN Debit payments are stored as
+`QRIS_PAYMENT` and `GPN_DEBIT_PAYMENT` transactions, respectively, and appear
+in XoPay history as `CryptoPay: pembayaran ke {username}` for the payer. The
+QRIS flow withdraws
 the net USDC sell proceeds to the payer's XoPay balance before paying the QR;
 any amount not used by the payment remains in that ordinary balance. It does
 not create a separate QRIS refund transaction or holding balance.
+
+## CryptoPay Debit Card (`gpn-debit`)
+
+Tap Card registration is service-specific. The persisted service identifiers
+are exactly `native` and `gpn-debit`. A native card continues to use the
+existing native Tap Card preflight and payment routes. When an NFC tap resolves
+to a `gpn-debit` card, XoPay selects the isolated SmartDooit CryptoPay Debit
+Card route. That route is a proxy into the existing XoPay payment settlement
+logic; it does not replace or redirect the native route. Native cards continue
+to use their existing route directly.
+
+| Purpose | SmartDooit INDORAX | XoPay |
+| --- | --- | --- |
+| Authorize the linked XoPay and Dynamic account before sell | `POST /api/protocol/cryptopay/gpn-debit/authorizations` | `POST /api/protocol/cryptopay/gpn-debit/authorizations` |
+| Create a request when XoPay loads a Tap Card bill | — | `POST /api/psp/cryptopay/gpn-debit/resolve` |
+| Poll for the payer's pending request | `POST /api/dasp/cryptopay/gpn-debit/resolve` | `POST /api/psp/cryptopay/gpn-debit/resolve` |
+| Read the payer's registered CryptoPay card | `GET /api/dasp/cryptopay/gpn-debit/card` | `GET /api/me/tap-card/gpn-debit` |
+| Pay after sell and withdrawal | `POST /api/dasp/cryptopay/gpn-debit/payments` | `POST /api/psp/cryptopay/gpn-debit/payments` |
+| Check payment after an interrupted response | `GET /api/dasp/cryptopay/gpn-debit/payments/:paymentReference` | `GET /api/psp/cryptopay/gpn-debit/payments/:paymentReference` |
+
+XoPay's Tap Card payment screen creates a `TAP_CARD` intent, reads the NFC card,
+then posts `{"paymentIntentId":"<UUID>","cardIdentifier":"<NFC identifier>"}`
+to the XoPay resolve route. This creates a pending request only when the
+registered card has service identifier `gpn-debit`. Native cards continue
+through native preflight and payment routes. SmartDooit polls the same resolve
+route with `{}` using the payer's authenticated XoPay session; it does not
+create the request itself.
+
+Payment accepts `{"paymentReference":"<UUID>","pin":"12345678"}`. Its
+reference is idempotent, and the status route can be queried by the payer or
+the merchant that created the Tap Card request. The PSP route shares the
+existing Tap Card ledger-settlement helper while recording a GPN-specific
+transaction type; it does not replace the native `/api/tap-card/payments`
+route.
+
+The XoPay merchant screen waits for payment status after loading a `gpn-debit`
+card. The payer sees the bill confirmation, processing state, and success
+receipt in Indorax Crypto Pay, matching the QRIS flow and returning to its menu
+automatically. Sell and withdrawal still require the linked Indorax/Dynamic
+user flow before the final XoPay payment route is called.
 
 ## Authentication and configuration
 

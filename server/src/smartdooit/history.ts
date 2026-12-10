@@ -4,7 +4,10 @@ export function getSmartDooitTransactionDescription(
   counterpartyDisplayName: string,
   counterpartyUsername = counterpartyDisplayName
 ): string | null {
-  if (transferType === 'QRIS_PAYMENT') {
+  if (
+    transferType === 'QRIS_PAYMENT' ||
+    transferType === 'GPN_DEBIT_PAYMENT'
+  ) {
     const relation = direction === 'OUTGOING' ? 'ke' : 'dari';
     return `CryptoPay: pembayaran ${relation} ${counterpartyUsername}`;
   }

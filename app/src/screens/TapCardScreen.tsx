@@ -24,24 +24,35 @@ interface TapCard {
   deactivatedAt: string | null;
 }
 
+type TapCardService = 'native' | 'gpn-debit';
+
 export default function TapCardScreen({
   onBack,
 }: {
   onBack: () => void;
 }) {
-  const [card, setCard] = useState<TapCard | null>(
-    null
-  );
+  const [cards, setCards] = useState<{
+    native: TapCard | null;
+    gpnDebit: TapCard | null;
+  }>({ native: null, gpnDebit: null });
   const [busy, setBusy] = useState(true);
   const [registrationModal, setRegistrationModal] =
     useState<TapCardModalData | null>(null);
+  const [registrationService, setRegistrationService] =
+    useState<TapCardService>('native');
 
   const load = async () => {
     setBusy(true);
 
     try {
-      const result = await api.myTapCard();
-      setCard(result.card);
+      const [nativeResult, gpnDebitResult] = await Promise.all([
+        api.myTapCard(),
+        api.myGpnDebitTapCard(),
+      ]);
+      setCards({
+        native: nativeResult.card,
+        gpnDebit: gpnDebitResult.card,
+      });
     } catch (error: any) {
       Alert.alert(
         'Gagal memuat Tap Card',
@@ -57,15 +68,22 @@ export default function TapCardScreen({
     void load();
   }, []);
 
-  const deactivate = async () => {
+  const deactivate = async (service: TapCardService) => {
     setBusy(true);
 
     try {
-      const result = await api.deactivateTapCard();
-      setCard(result.card);
+      const result =
+        service === 'native'
+          ? await api.deactivateTapCard()
+          : await api.deactivateGpnDebitTapCard();
+      setCards((current) => ({
+        ...current,
+        [service === 'native' ? 'native' : 'gpnDebit']:
+          result.card,
+      }));
       Alert.alert(
-        'Tap Card dinonaktifkan',
-        'Kartu tidak dapat digunakan untuk pembayaran.'
+        'Kartu dinonaktifkan',
+        'Kartu tidak dapat digunakan untuk layanan ini.'
       );
     } catch (error: any) {
       Alert.alert(
@@ -78,11 +96,12 @@ export default function TapCardScreen({
     }
   };
 
-  const registerCard = async () => {
+  const registerCard = async (service: TapCardService) => {
     if (busy) {
       return;
     }
 
+    setRegistrationService(service);
     setBusy(true);
     setRegistrationModal({
       phase: 'loading',
@@ -102,16 +121,26 @@ export default function TapCardScreen({
           'Kartu ditemukan. XoPay sedang menghubungkan kartu ke akun Anda.',
       });
 
-      const result = await api.registerTapCard(
-        nfcCard.cardIdentifier
-      );
+      const result =
+        service === 'native'
+          ? await api.registerTapCard(nfcCard.cardIdentifier)
+          : await api.registerGpnDebitTapCard(
+              nfcCard.cardIdentifier
+            );
 
-      setCard(result.card);
+      setCards((current) => ({
+        ...current,
+        [service === 'native' ? 'native' : 'gpnDebit']:
+          result.card,
+      }));
       setRegistrationModal({
         phase: 'success',
-        title: 'Registrasi Tap Card Berhasil',
+        title:
+          service === 'native'
+            ? 'Registrasi Tap Card Native Berhasil'
+            : 'Registrasi CryptoPay Debit Card Berhasil',
         message:
-          `Kartu •••• ${result.card.last4} telah aktif dan siap digunakan.`,
+          `Kartu •••• ${result.card.last4} telah aktif untuk layanan ini.`,
       });
     } catch (error: any) {
       setRegistrationModal({
@@ -155,7 +184,7 @@ export default function TapCardScreen({
         }}
         onSecondary={() => {
           setRegistrationModal(null);
-          void registerCard();
+          void registerCard(registrationService);
         }}
       />
 
@@ -183,86 +212,97 @@ export default function TapCardScreen({
           size="large"
           color="#00B1D4"
         />
-      ) : card ? (
-        <View style={s.card}>
-          <Text style={s.cardLabel}>
-            Identifier kartu
-          </Text>
-          <Text style={s.cardNumber}>
-            •••• {card.last4}
-          </Text>
-
-          <View style={s.statusRow}>
-            <Text style={s.cardLabel}>Status</Text>
-            <Text
-              style={[
-                s.status,
-                card.status === 'ACTIVE'
-                  ? s.active
-                  : s.inactive,
-              ]}
-            >
-              {card.status}
-            </Text>
-          </View>
-
-          <Text style={s.meta}>
-            Terdaftar:{' '}
-            {new Date(
-              card.registeredAt
-            ).toLocaleString('id-ID')}
-          </Text>
-
-          <Text style={s.meta}>
-            Terakhir digunakan:{' '}
-            {card.lastUsedAt
-              ? new Date(
-                  card.lastUsedAt
-                ).toLocaleString('id-ID')
-              : 'Belum pernah'}
-          </Text>
-
-          {card.status === 'ACTIVE' ? (
-            <TouchableOpacity
-              style={s.dangerButton}
-              onPress={deactivate}
-              disabled={busy}
-            >
-              <Text style={s.dangerText}>
-                Nonaktifkan Kartu
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={s.primaryButton}
-              onPress={registerCard}
-            disabled={busy}
-            >
-              <Text style={s.primaryText}>
-                Daftarkan Kartu Baru
-              </Text>
-            </TouchableOpacity>
-          )}
-        </View>
       ) : (
-        <View style={s.emptyCard}>
-          <Text style={s.emptyTitle}>
-            Belum ada Tap Card
-          </Text>
-          <Text style={s.emptyText}>
-            Registrasi kartu dilakukan melalui aplikasi
-            XoPay Android dengan NFC aktif.
-          </Text>
-
-          <TouchableOpacity
-            style={s.primaryButton}
-            onPress={registerCard}
-          >
-            <Text style={s.primaryText}>
-              Daftarkan Kartu
-            </Text>
-          </TouchableOpacity>
-        </View>
+        ([
+          {
+            service: 'native' as const,
+            title: 'Tap Card Native',
+            description:
+              'Pembayaran langsung menggunakan saldo XoPay.',
+            card: cards.native,
+          },
+          {
+            service: 'gpn-debit' as const,
+            title: 'CryptoPay Debit Card',
+            description:
+              'Kartu yang terhubung dengan Crypto Pay Indorax.',
+            card: cards.gpnDebit,
+          },
+        ]).map(({ service, title, description, card }) => (
+          <View key={service} style={s.serviceSection}>
+            <Text style={s.serviceTitle}>{title}</Text>
+            <Text style={s.serviceDescription}>{description}</Text>
+            {card ? (
+              <View style={s.card}>
+                <Text style={s.cardLabel}>Identifier kartu</Text>
+                <Text style={s.cardNumber}>•••• {card.last4}</Text>
+                <View style={s.statusRow}>
+                  <Text style={s.cardLabel}>Status</Text>
+                  <Text
+                    style={[
+                      s.status,
+                      card.status === 'ACTIVE'
+                        ? s.active
+                        : s.inactive,
+                    ]}
+                  >
+                    {card.status}
+                  </Text>
+                </View>
+                <Text style={s.meta}>
+                  Terdaftar:{' '}
+                  {new Date(card.registeredAt).toLocaleString('id-ID')}
+                </Text>
+                <Text style={s.meta}>
+                  Terakhir digunakan:{' '}
+                  {card.lastUsedAt
+                    ? new Date(card.lastUsedAt).toLocaleString('id-ID')
+                    : 'Belum pernah'}
+                </Text>
+                {card.status === 'ACTIVE' ? (
+                  <TouchableOpacity
+                    style={s.dangerButton}
+                    onPress={() => void deactivate(service)}
+                    disabled={busy}
+                  >
+                    <Text style={s.dangerText}>
+                      Nonaktifkan Kartu
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={s.primaryButton}
+                    onPress={() => void registerCard(service)}
+                    disabled={busy}
+                  >
+                    <Text style={s.primaryText}>
+                      Daftarkan Kartu Baru
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : (
+              <View style={s.emptyCard}>
+                <Text style={s.emptyTitle}>
+                  Belum ada kartu terdaftar
+                </Text>
+                <Text style={s.emptyText}>
+                  Registrasi kartu dilakukan melalui aplikasi
+                  XoPay Android dengan NFC aktif.
+                </Text>
+                <TouchableOpacity
+                  style={s.primaryButton}
+                  onPress={() => void registerCard(service)}
+                  disabled={busy}
+                >
+                  <Text style={s.primaryText}>
+                    Daftarkan Kartu
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        ))
       )}
 
       {Platform.OS === 'web' ? (
@@ -320,6 +360,20 @@ const s = StyleSheet.create({
     lineHeight: 21,
     marginTop: 8,
     marginBottom: 24,
+  },
+  serviceSection: {
+    marginBottom: 22,
+  },
+  serviceTitle: {
+    color: '#111',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  serviceDescription: {
+    color: '#666',
+    lineHeight: 20,
+    marginTop: 5,
+    marginBottom: 12,
   },
   card: {
     padding: 20,

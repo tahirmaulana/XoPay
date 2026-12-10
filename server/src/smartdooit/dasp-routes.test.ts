@@ -241,7 +241,7 @@ test('DASP withdrawal history labels reflect each account perspective', () => {
   );
 });
 
-test('QRIS payment history labels identify the payment counterparty', () => {
+test('CryptoPay payment history labels identify the payment counterparty', () => {
   assert.equal(
     getSmartDooitTransactionDescription(
       'QRIS_PAYMENT',
@@ -254,6 +254,24 @@ test('QRIS payment history labels identify the payment counterparty', () => {
   assert.equal(
     getSmartDooitTransactionDescription(
       'QRIS_PAYMENT',
+      'INCOMING',
+      'Payer Name',
+      'payer_user'
+    ),
+    'CryptoPay: pembayaran dari payer_user'
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'GPN_DEBIT_PAYMENT',
+      'OUTGOING',
+      'Merchant Name',
+      'merchant_user'
+    ),
+    'CryptoPay: pembayaran ke merchant_user'
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'GPN_DEBIT_PAYMENT',
       'INCOMING',
       'Payer Name',
       'payer_user'

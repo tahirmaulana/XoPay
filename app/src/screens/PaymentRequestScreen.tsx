@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -22,8 +22,10 @@ import TapCardFlowModal, {
 import { readNfcCardIdentifier } from '../nfc';
 
 interface TapCardSession {
+  serviceName: 'native' | 'gpn-debit';
   paymentIntentId: string;
   cardIdentifier: string;
+  paymentReference?: string;
   payer: {
     username: string;
     displayName: string;
@@ -53,6 +55,92 @@ export default function PaymentRequestScreen({
   const [tapPin, setTapPin] = useState('');
   const [tapFlowModal, setTapFlowModal] =
     useState<TapCardModalData | null>(null);
+
+  useEffect(() => {
+    if (
+      tapSession?.serviceName !== 'gpn-debit' ||
+      !tapSession.paymentReference
+    ) {
+      return;
+    }
+    const paymentReference = tapSession.paymentReference;
+
+    let active = true;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    const checkStatus = async () => {
+      try {
+        const status = await api.getGpnDebitTapCardPaymentStatus(
+          paymentReference,
+        );
+        if (!active) {
+          return;
+        }
+        if (
+          status.status === 'COMPLETED' &&
+          status.transaction &&
+          status.payer &&
+          status.payee
+        ) {
+          setTapSession(null);
+          setAmountInput('');
+          setTapFlowModal({
+            phase: 'success',
+            title: 'Pembayaran Diterima',
+            message:
+              `${fmt(status.transaction.amount)} diterima dari ${status.payer.displayName}.`,
+            details: [
+              {
+                label: 'Pembayar',
+                value:
+                  `${status.payer.displayName} (@${status.payer.username})`,
+              },
+              {
+                label: 'Transaksi',
+                value: status.transaction.id,
+              },
+            ],
+          });
+          return;
+        }
+        if (
+          status.status === 'EXPIRED' ||
+          status.status === 'NOT_FOUND'
+        ) {
+          setTapSession(null);
+          setTapFlowModal({
+            phase: 'error',
+            title: 'Tagihan Tidak Aktif',
+            message:
+              'Tagihan Tap Card telah kedaluwarsa atau tidak lagi tersedia.',
+          });
+          return;
+        }
+      } catch (error: unknown) {
+        if (active) {
+          setTapFlowModal({
+            phase: 'error',
+            title: 'Status Belum Tersedia',
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Status pembayaran belum dapat diperiksa.',
+          });
+        }
+      }
+
+      if (active) {
+        timeout = setTimeout(() => void checkStatus(), 2_000);
+      }
+    };
+
+    void checkStatus();
+    return () => {
+      active = false;
+      if (timeout !== null) {
+        clearTimeout(timeout);
+      }
+    };
+  }, [tapSession?.serviceName, tapSession?.paymentReference]);
 
   const parseAmount = (): number | null => {
     const parsedAmount = Number.parseInt(
@@ -154,11 +242,52 @@ export default function PaymentRequestScreen({
           'Kartu ditemukan. XoPay sedang memeriksa identitas dan saldo pembayar.',
       });
 
+      let gpnDebitRequest;
+      try {
+        gpnDebitRequest = await api.createGpnDebitTapCardRequest({
+          paymentIntentId: intentResult.paymentIntent.id,
+          cardIdentifier: nfcCard.cardIdentifier,
+        });
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 404) {
+          throw error;
+        }
+      }
+
+      if (gpnDebitRequest?.request) {
+        const debitRequest = gpnDebitRequest.request;
+        if (
+          debitRequest.status !== 'PENDING' ||
+          debitRequest.paymentIntent.amount !== parsedAmount ||
+          debitRequest.paymentIntent.id !== intentResult.paymentIntent.id
+        ) {
+          throw new Error(
+            'Permintaan CryptoPay Debit Card tidak sesuai dengan tagihan.',
+          );
+        }
+
+        setTapFlowModal({
+          phase: 'loading',
+          title: 'Menunggu Pembayaran CryptoPay',
+          message:
+            'Tagihan dimuat. Pembayar melanjutkan konfirmasi melalui Crypto Pay.',
+        });
+        setTapSession({
+          serviceName: 'gpn-debit',
+          paymentIntentId: intentResult.paymentIntent.id,
+          cardIdentifier: nfcCard.cardIdentifier,
+          paymentReference: debitRequest.paymentReference,
+          payer: debitRequest.payer,
+          amount: debitRequest.paymentIntent.amount,
+          availableBalance: 0,
+          expiresAt: debitRequest.paymentIntent.expiresAt,
+        });
+        return;
+      }
+
       const preflight = await api.tapCardPreflight({
-        paymentIntentId:
-          intentResult.paymentIntent.id,
-        cardIdentifier:
-          nfcCard.cardIdentifier,
+        paymentIntentId: intentResult.paymentIntent.id,
+        cardIdentifier: nfcCard.cardIdentifier,
       });
 
       if (
@@ -173,6 +302,7 @@ export default function PaymentRequestScreen({
       setTapFlowModal(null);
 
       setTapSession({
+        serviceName: 'native',
         paymentIntentId:
           intentResult.paymentIntent.id,
         cardIdentifier:
@@ -376,6 +506,64 @@ export default function PaymentRequestScreen({
   };
 
   if (tapSession) {
+    if (tapSession.serviceName === 'gpn-debit') {
+      return (
+        <>
+          <TapCardFlowModal
+            visible={tapFlowModal !== null}
+            data={tapFlowModal}
+            primaryLabel={
+              tapFlowModal?.phase === 'success'
+                ? 'Kembali ke Dashboard'
+                : tapFlowModal?.phase === 'error'
+                  ? 'Tutup'
+                  : undefined
+            }
+            onPrimary={() => {
+              const success = tapFlowModal?.phase === 'success';
+              setTapFlowModal(null);
+              if (success) {
+                onBack();
+              }
+            }}
+          />
+          <ScrollView
+            style={s.container}
+            contentContainerStyle={s.content}
+          >
+            <View style={s.header}>
+              <View style={s.headerSide} />
+              <Text style={s.title}>CryptoPay Debit Card</Text>
+              <View style={s.headerSide} />
+            </View>
+            <Text style={s.status}>
+              Menunggu konfirmasi di Crypto Pay
+            </Text>
+            <View style={s.tapSummaryCard}>
+              <Text style={s.tapSummaryLabel}>Pembayar</Text>
+              <Text style={s.displayName}>
+                {tapSession.payer.displayName}
+              </Text>
+              <Text style={s.username}>
+                @{tapSession.payer.username}
+              </Text>
+              <View style={s.tapDivider} />
+              <Text style={s.tapSummaryLabel}>Nominal tagihan</Text>
+              <Text style={s.amount}>{fmt(tapSession.amount)}</Text>
+              <Text style={s.expiry}>
+                Berlaku sampai{' '}
+                {new Date(tapSession.expiresAt).toLocaleString('id-ID')}
+              </Text>
+            </View>
+            <Text style={s.pinHelp}>
+              Pembayaran diproses setelah pembayar menyelesaikan flow Crypto
+              Pay. Jangan tutup halaman ini sebelum status transaksi diperbarui.
+            </Text>
+          </ScrollView>
+        </>
+      );
+    }
+
     return (
       <>
         <TapCardFlowModal
