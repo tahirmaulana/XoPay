@@ -26,3 +26,6 @@ CONTEXT.md
 .env
 .env.*
 !.env.example
+
+# local development files
+smartdooit.md
