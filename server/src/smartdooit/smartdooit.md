@@ -14,6 +14,45 @@ partner routes.
 Native Indorax integrations continue to use
 `POST /api/partner/withdrawals` and `POST /api/partner/deposits`.
 
+## QRIS payment routes
+
+The isolated QRIS flow uses these paired routes between SmartDooit INDORAX and
+the XoPay proxy. The INDORAX API forwards the logged-in XoPay session to these
+authenticated XoPay routes; browser clients use the INDORAX API routes.
+
+| Purpose | SmartDooit INDORAX | XoPay |
+| --- | --- | --- |
+| Resolve scanned QR | `POST /api/dasp/cryptopay/qris/resolve` | `POST /api/psp/cryptopay/qris/resolve` |
+| Process payment | `POST /api/dasp/cryptopay/qris/payments` | `POST /api/psp/cryptopay/qris/payments` |
+| Check payment after interrupted response | `GET /api/dasp/cryptopay/qris/payments/:paymentReference` | `GET /api/psp/cryptopay/qris/payments/:paymentReference` |
+
+QR resolve accepts `{"qr":"<scanned QR payload>"}`. Payment accepts the QR,
+the XoPay transaction PIN, a UUID `paymentReference`, and an optional positive
+whole-IDR `amount` for variable-amount QR codes:
+
+```json
+{
+  "qr": "<scanned QR payload>",
+  "pin": "12345678",
+  "paymentReference": "123e4567-e89b-42d3-a456-426614174000",
+  "amount": 25000
+}
+```
+
+The payment reference is an idempotency key. Retrying the same payer, QR, and
+amount with the same reference returns the original completed payment without
+another debit. Reusing the reference for a different payment is rejected.
+The status route is scoped to the authenticated payer and returns `404` when
+that reference has no completed QRIS payment.
+
+The native `/api/qr/resolve` and `/api/payments` routes remain available and
+retain their existing behavior. QRIS payments are stored as
+`QRIS_PAYMENT` transactions and appear in XoPay history as
+`CryptoPay: pembayaran ke {username}` for the payer. The QRIS flow withdraws
+the net USDC sell proceeds to the payer's XoPay balance before paying the QR;
+any amount not used by the payment remains in that ordinary balance. It does
+not create a separate QRIS refund transaction or holding balance.
+
 ## Authentication and configuration
 
 Both DASP routes require:

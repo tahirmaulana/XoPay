@@ -294,6 +294,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   payer_wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
   payee_wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
   amount BIGINT NOT NULL,
+  payment_reference UUID,
+  transaction_type VARCHAR(32),
   status VARCHAR(16) NOT NULL DEFAULT 'COMPLETED',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT transactions_payment_intent_unique UNIQUE (payment_intent_id),
@@ -301,6 +303,15 @@ CREATE TABLE IF NOT EXISTS transactions (
   CONSTRAINT transactions_distinct_wallets CHECK (payer_wallet_id <> payee_wallet_id),
   CONSTRAINT transactions_status_valid CHECK (status = 'COMPLETED')
 );
+
+ALTER TABLE transactions
+  ADD COLUMN IF NOT EXISTS payment_reference UUID;
+ALTER TABLE transactions
+  ADD COLUMN IF NOT EXISTS transaction_type VARCHAR(32);
+
+CREATE UNIQUE INDEX IF NOT EXISTS transactions_payment_reference_unique
+  ON transactions(payment_reference)
+  WHERE payment_reference IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

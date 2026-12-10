@@ -1,8 +1,14 @@
 export function getSmartDooitTransactionDescription(
   transferType: string | null,
   direction: 'OUTGOING' | 'INCOMING',
-  counterpartyDisplayName: string
+  counterpartyDisplayName: string,
+  counterpartyUsername = counterpartyDisplayName
 ): string | null {
+  if (transferType === 'QRIS_PAYMENT') {
+    const relation = direction === 'OUTGOING' ? 'ke' : 'dari';
+    return `CryptoPay: pembayaran ${relation} ${counterpartyUsername}`;
+  }
+
   if (transferType === 'DASP_WITHDRAWAL') {
     const relation = direction === 'OUTGOING' ? 'ke' : 'dari';
     return `CryptoPay: withdrawal ${relation} ${counterpartyDisplayName}`;

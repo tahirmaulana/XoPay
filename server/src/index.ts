@@ -143,6 +143,10 @@ const paymentSchema = z.object({
   pin: z.string().regex(/^\d{8}$/, 'PIN harus terdiri dari 8 digit')
 });
 
+const qrisPaymentSchema = paymentSchema.extend({
+  paymentReference: z.string().uuid()
+});
+
 function publicWallet(row: WalletRow) {
   return {
     id: row.wallet_id,
@@ -756,7 +760,7 @@ app.post(
 );
 
 app.post(
-  '/api/qr/resolve',
+  ['/api/qr/resolve', '/api/psp/cryptopay/qris/resolve'],
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -834,12 +838,18 @@ app.post(
 );
 
 app.post(
-  '/api/payments',
+  ['/api/payments', '/api/psp/cryptopay/qris/payments'],
   requireAuth,
   async (request: AuthenticatedRequest, response, next) => {
     try {
       const auth = requireRequestAuth(request);
-      const input = parseBody(paymentSchema, request.body);
+      const isQrisPayment =
+        request.path === '/api/psp/cryptopay/qris/payments';
+      const input = isQrisPayment
+        ? parseBody(qrisPaymentSchema, request.body)
+        : parseBody(paymentSchema, request.body);
+      const paymentReference =
+        'paymentReference' in input ? input.paymentReference : undefined;
       const payload = verifyQr(input.qr);
 
       const payerCredential = await getActiveWalletByUserId(auth.userId);
@@ -856,6 +866,13 @@ app.post(
       }
 
       const result = await transaction(async (client) => {
+        if (paymentReference) {
+          await client.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [paymentReference]
+          );
+        }
+
         const intentResult = await client.query<IntentRow>(
           `
             SELECT
@@ -886,6 +903,95 @@ app.post(
           throw new HttpError(400, 'Tidak bisa membayar QR milik sendiri');
         }
 
+        const amount =
+          intent.fixed_amount === null
+            ? input.amount
+            : Number(intent.fixed_amount);
+
+        if (!amount || !Number.isSafeInteger(amount) || amount <= 0) {
+          throw new HttpError(400, 'Nominal pembayaran tidak valid');
+        }
+
+        if (paymentReference) {
+          const existingResult = await client.query<{
+            id: string;
+            payment_intent_id: string;
+            payer_wallet_id: string;
+            payee_wallet_id: string;
+            transaction_type: string | null;
+            amount: string;
+            created_at: Date;
+            payer_balance_after: string;
+            payee_balance_after: string;
+          }>(
+            `
+              SELECT
+                t.id,
+                t.payment_intent_id,
+                t.payer_wallet_id,
+                t.payee_wallet_id,
+                t.transaction_type,
+                t.amount::TEXT,
+                t.created_at,
+                payer_entry.balance_after::TEXT AS payer_balance_after,
+                payee_entry.balance_after::TEXT AS payee_balance_after
+              FROM transactions t
+              JOIN ledger_entries payer_entry
+                ON payer_entry.transaction_id = t.id
+                AND payer_entry.wallet_id = t.payer_wallet_id
+                AND payer_entry.direction = 'DEBIT'
+              JOIN ledger_entries payee_entry
+                ON payee_entry.transaction_id = t.id
+                AND payee_entry.wallet_id = t.payee_wallet_id
+                AND payee_entry.direction = 'CREDIT'
+              WHERE t.payment_reference = $1
+              FOR UPDATE OF t
+            `,
+            [paymentReference]
+          );
+          const existing = existingResult.rows[0];
+
+          if (existing) {
+            if (
+              existing.transaction_type !== 'QRIS_PAYMENT' ||
+              existing.payer_wallet_id !== auth.walletId ||
+              existing.payment_intent_id !== intent.id ||
+              Number(existing.amount) !== amount
+            ) {
+              throw new HttpError(
+                409,
+                'Payment reference sudah digunakan untuk transaksi lain'
+              );
+            }
+
+            return {
+              replayed: true,
+              transaction: {
+                id: existing.id,
+                amount,
+                status: 'COMPLETED' as const,
+                createdAt: existing.created_at
+              },
+              payer: {
+                id: auth.walletId,
+                username: auth.username,
+                name: auth.displayName,
+                displayName: auth.displayName,
+                balance: Number(existing.payer_balance_after),
+                currency: 'IDR' as const
+              },
+              payee: {
+                id: intent.payee_wallet_id,
+                username: intent.payee_username,
+                name: intent.payee_display_name,
+                displayName: intent.payee_display_name,
+                balance: Number(existing.payee_balance_after),
+                currency: 'IDR' as const
+              }
+            };
+          }
+        }
+
         if (intent.status !== 'ACTIVE') {
           throw new HttpError(409, 'QR sudah dipakai atau tidak aktif');
         }
@@ -901,15 +1007,6 @@ app.post(
           );
 
           throw new HttpError(410, 'QR sudah kedaluwarsa');
-        }
-
-        const amount =
-          intent.fixed_amount === null
-            ? input.amount
-            : Number(intent.fixed_amount);
-
-        if (!amount || !Number.isSafeInteger(amount) || amount <= 0) {
-          throw new HttpError(400, 'Nominal pembayaran tidak valid');
         }
 
         const walletIds = [auth.walletId, intent.payee_wallet_id].sort();
@@ -978,16 +1075,20 @@ app.post(
               payment_intent_id,
               payer_wallet_id,
               payee_wallet_id,
-              amount
+              amount,
+              payment_reference,
+              transaction_type
             )
-            VALUES ($1, $2, $3, $4)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING id, created_at
           `,
           [
             intent.id,
             auth.walletId,
             intent.payee_wallet_id,
-            amount
+            amount,
+            paymentReference ?? null,
+            isQrisPayment ? 'QRIS_PAYMENT' : null
           ]
         );
 
@@ -1030,6 +1131,7 @@ app.post(
         );
 
         return {
+          replayed: false,
           transaction: {
             id: completedTransaction.id,
             amount,
@@ -1055,9 +1157,104 @@ app.post(
         };
       });
 
-      response.status(201).json({
+      const { replayed, ...paymentResult } = result;
+      response.status(replayed ? 200 : 201).json({
         ok: true,
-        ...result
+        ...(paymentReference ? { paymentReference } : {}),
+        ...paymentResult
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+app.get(
+  '/api/psp/cryptopay/qris/payments/:paymentReference',
+  requireAuth,
+  async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const auth = requireRequestAuth(request);
+      const paymentReference = z.string().uuid().safeParse(
+        request.params.paymentReference
+      );
+      if (!paymentReference.success) {
+        throw new HttpError(400, 'Payment reference tidak valid');
+      }
+
+      const result = await query<{
+        id: string;
+        amount: string;
+        created_at: Date;
+        payer_balance_after: string;
+        payee_wallet_id: string;
+        payee_username: string;
+        payee_display_name: string;
+        payee_balance_after: string;
+      }>(
+        `
+          SELECT
+            t.id,
+            t.amount::TEXT,
+            t.created_at,
+            payer_entry.balance_after::TEXT AS payer_balance_after,
+            t.payee_wallet_id,
+            payee.username AS payee_username,
+            payee.display_name AS payee_display_name,
+            payee_entry.balance_after::TEXT AS payee_balance_after
+          FROM transactions t
+          JOIN ledger_entries payer_entry
+            ON payer_entry.transaction_id = t.id
+            AND payer_entry.wallet_id = t.payer_wallet_id
+            AND payer_entry.direction = 'DEBIT'
+          JOIN ledger_entries payee_entry
+            ON payee_entry.transaction_id = t.id
+            AND payee_entry.wallet_id = t.payee_wallet_id
+            AND payee_entry.direction = 'CREDIT'
+          JOIN wallets payee_wallet ON payee_wallet.id = t.payee_wallet_id
+          JOIN users payee ON payee.id = payee_wallet.user_id
+          WHERE t.payment_reference = $1
+            AND t.payer_wallet_id = $2
+            AND t.transaction_type = 'QRIS_PAYMENT'
+          LIMIT 1
+        `,
+        [paymentReference.data, auth.walletId]
+      );
+      const payment = result.rows[0];
+
+      if (!payment) {
+        response.status(404).json({
+          paymentReference: paymentReference.data,
+          status: 'NOT_FOUND'
+        });
+        return;
+      }
+
+      response.json({
+        paymentReference: paymentReference.data,
+        status: 'COMPLETED',
+        transaction: {
+          id: payment.id,
+          amount: Number(payment.amount),
+          status: 'COMPLETED',
+          createdAt: payment.created_at
+        },
+        payer: {
+          id: auth.walletId,
+          username: auth.username,
+          name: auth.displayName,
+          displayName: auth.displayName,
+          balance: Number(payment.payer_balance_after),
+          currency: 'IDR'
+        },
+        payee: {
+          id: payment.payee_wallet_id,
+          username: payment.payee_username,
+          name: payment.payee_display_name,
+          displayName: payment.payee_display_name,
+          balance: Number(payment.payee_balance_after),
+          currency: 'IDR'
+        }
       });
     } catch (error) {
       next(error);
@@ -1099,7 +1296,7 @@ app.get(
             created_at,
             payer_wallet_id,
             payee_wallet_id,
-            NULL::VARCHAR(32) AS transfer_type
+            transaction_type AS transfer_type
           FROM transactions
           UNION ALL
           SELECT
@@ -1162,7 +1359,8 @@ app.get(
             description: getSmartDooitTransactionDescription(
               row.transfer_type,
               direction,
-              counterparty.displayName
+              counterparty.displayName,
+              counterparty.username
             ),
             counterparty
           };

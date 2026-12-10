@@ -240,3 +240,24 @@ test('DASP withdrawal history labels reflect each account perspective', () => {
     'CryptoPay: deposit dari Customer Name'
   );
 });
+
+test('QRIS payment history labels identify the payment counterparty', () => {
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'QRIS_PAYMENT',
+      'OUTGOING',
+      'Merchant Name',
+      'merchant_user'
+    ),
+    'CryptoPay: pembayaran ke merchant_user'
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'QRIS_PAYMENT',
+      'INCOMING',
+      'Payer Name',
+      'payer_user'
+    ),
+    'CryptoPay: pembayaran dari payer_user'
+  );
+});
