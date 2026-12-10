@@ -1,0 +1,74 @@
+# SmartDooit DASP adapter
+
+This adapter provides separate server-to-server routes for Crypto Pay
+transactions from Indorax. It does not replace or change the native Indorax
+partner routes.
+
+## Routes
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/dasp/withdrawal` | Credit an XoPay account for an Indorax Crypto Pay withdrawal. |
+| POST | `/api/dasp/deposit` | Debit an XoPay account for an Indorax Crypto Pay deposit. |
+
+Native Indorax integrations continue to use
+`POST /api/partner/withdrawals` and `POST /api/partner/deposits`.
+
+## Authentication and configuration
+
+Both DASP routes require:
+
+```text
+Authorization: Bearer <INDORAX_WITHDRAWAL_API_KEY>
+Content-Type: application/json
+```
+
+Configure `INDORAX_WITHDRAWAL_API_KEY` in the XoPay server and the Indorax API
+with the same random value of at least 32 characters. Keep the key in server
+environment configuration; do not send it from the browser or commit it.
+
+`INDORAX_TREASURY_USERNAME` selects the Indorax treasury wallet in XoPay and
+defaults to `indorax`.
+
+## Request payloads
+
+Withdrawal:
+
+```json
+{
+  "withdrawalId": "UUID from Indorax",
+  "email": "customer@example.com",
+  "amount": "50000"
+}
+```
+
+Deposit:
+
+```json
+{
+  "depositId": "UUID from Indorax",
+  "email": "customer@example.com",
+  "amount": "50000"
+}
+```
+
+The amount must be a positive whole IDR amount encoded as a decimal string.
+The email must match exactly one active XoPay account with a verified Google
+identity. The reference ID is the idempotency key: replaying it with the same
+details returns the previous transfer; reusing it with different details is
+rejected.
+
+## Ledger and history
+
+The withdrawal route records a `DASP_WITHDRAWAL` transfer, funds the Indorax
+treasury wallet, and credits the verified customer wallet in one XoPay database
+transaction. The deposit route records `DASP_DEPOSIT` and applies the
+corresponding customer debit and treasury credit.
+
+XoPay transaction history displays DASP withdrawals as
+`CryptoPay: withdrawal dari Indorax`. Native transfers retain their existing
+history labels.
+
+The accepted DASP transfer and credit types are defined in
+`server/src/schema.ts`; `initializeSchema()` applies those constraints during
+server startup.

@@ -480,6 +480,8 @@ menggunakan `depositId`, `email`, dan `amount`. Kedua route memakai verifikasi
 email dan idempotency reference yang sama dengan route partner. Transfer
 withdrawal diberi tipe `DASP_WITHDRAWAL`, sehingga aktivitas XoPay menampilkan
 `CryptoPay: withdrawal dari Indorax`; route native tetap memakai tipe lama.
+Panduan adapter lengkap tersedia di
+[`server/src/smartdooit/smartdooit.md`](server/src/smartdooit/smartdooit.md).
 
 ## Database
 
