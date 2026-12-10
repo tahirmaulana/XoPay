@@ -465,6 +465,22 @@ mengkredit wallet treasury Indorax, dan mencatat ledger kedua wallet.
 mengembalikan hasil sebelumnya. Indorax baru mengkredit saldo customer setelah
 endpoint ini mengonfirmasi transfer selesai.
 
+Transaksi yang berasal dari Crypto Pay memakai adapter DASP terpisah agar
+route partner native tetap tidak berubah:
+
+```text
+POST https://xopay-tahir.up.railway.app/api/dasp/withdrawal
+POST https://xopay-tahir.up.railway.app/api/dasp/deposit
+Authorization: Bearer <INDORAX_WITHDRAWAL_API_KEY>
+Content-Type: application/json
+```
+
+Body withdrawal menggunakan `withdrawalId`, `email`, dan `amount`; body deposit
+menggunakan `depositId`, `email`, dan `amount`. Kedua route memakai verifikasi
+email dan idempotency reference yang sama dengan route partner. Transfer
+withdrawal diberi tipe `DASP_WITHDRAWAL`, sehingga aktivitas XoPay menampilkan
+`CryptoPay: withdrawal dari Indorax`; route native tetap memakai tipe lama.
+
 ## Database
 
 Tabel utama:

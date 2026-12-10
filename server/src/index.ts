@@ -32,6 +32,8 @@ import tapCardRouter, {
 import cryptoPayRouter, {
   cryptoPayErrorHandler
 } from './crypto-pay';
+import { smartDooitDaspRouter } from './smartdooit/dasp-routes';
+import { getSmartDooitTransactionDescription } from './smartdooit/history';
 import type { AuthenticatedRequest } from './types';
 
 interface WalletRow {
@@ -329,6 +331,8 @@ app.post(
     }
   }
 );
+
+app.use(smartDooitDaspRouter);
 
 app.post('/api/auth/login', async (request, response, next) => {
   try {
@@ -1080,6 +1084,7 @@ app.get(
         created_at: Date;
         payer_wallet_id: string;
         payee_wallet_id: string;
+        transfer_type: string | null;
         payer_username: string;
         payer_display_name: string;
         payee_username: string;
@@ -1093,7 +1098,8 @@ app.get(
             status,
             created_at,
             payer_wallet_id,
-            payee_wallet_id
+            payee_wallet_id,
+            NULL::VARCHAR(32) AS transfer_type
           FROM transactions
           UNION ALL
           SELECT
@@ -1102,7 +1108,8 @@ app.get(
             'COMPLETED' AS status,
             created_at,
             source_wallet_id AS payer_wallet_id,
-            destination_wallet_id AS payee_wallet_id
+            destination_wallet_id AS payee_wallet_id,
+            transfer_type
           FROM internal_transfers
         )
           SELECT
@@ -1112,6 +1119,7 @@ app.get(
             t.created_at,
             t.payer_wallet_id,
             t.payee_wallet_id,
+            t.transfer_type,
             payer.username AS payer_username,
             payer.display_name AS payer_display_name,
             payee.username AS payee_username,
@@ -1139,6 +1147,9 @@ app.get(
           to: row.payee_wallet_id,
           direction:
             row.payer_wallet_id === auth.walletId ? 'OUTGOING' : 'INCOMING',
+          description: getSmartDooitTransactionDescription(
+            row.transfer_type
+          ),
           counterparty:
             row.payer_wallet_id === auth.walletId
               ? {

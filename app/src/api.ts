@@ -309,6 +309,7 @@ export const api = {
         from: string;
         to: string;
         direction: 'OUTGOING' | 'INCOMING';
+        description: string | null;
         counterparty: {
           username: string;
           displayName: string;

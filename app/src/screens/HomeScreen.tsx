@@ -30,6 +30,7 @@ interface Transaction {
   from: string;
   to: string;
   direction: 'OUTGOING' | 'INCOMING';
+  description: string | null;
   counterparty: {
     username: string;
     displayName: string;
@@ -231,8 +232,10 @@ export default function HomeScreen({
             <View key={transaction.id} style={s.transactionRow}>
               <View style={s.transactionInfo}>
                 <Text style={s.transactionTitle}>
-                  {outgoing ? 'Pembayaran ke' : 'Pembayaran dari'}{' '}
-                  {transaction.counterparty.displayName}
+                  {transaction.description ??
+                    `${
+                      outgoing ? 'Pembayaran ke' : 'Pembayaran dari'
+                    } ${transaction.counterparty.displayName}`}
                 </Text>
 
                 <Text style={s.transactionMeta}>

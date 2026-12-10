@@ -28,6 +28,25 @@ interface TransferRow {
   destination_display_name: string;
 }
 
+type WithdrawalTransferType =
+  | 'INDORAX_WITHDRAWAL'
+  | 'DASP_WITHDRAWAL';
+type DepositTransferType = 'INDORAX_DEPOSIT' | 'DASP_DEPOSIT';
+
+export interface InternalTransferResult {
+  referenceKey: string;
+  status: 'COMPLETED';
+  amount: string;
+  description: string | null;
+  destination: {
+    walletId: string;
+    username: string;
+    displayName: string;
+  };
+  createdAt: Date;
+  replayed: boolean;
+}
+
 export class InternalWithdrawalError extends Error {
   constructor(
     public readonly status: number,
@@ -46,11 +65,18 @@ export class InternalDepositError extends Error {
   }
 }
 
-function mapTransfer(row: TransferRow, replayed: boolean) {
+function mapTransfer(
+  row: TransferRow,
+  replayed: boolean
+): InternalTransferResult {
   return {
     referenceKey: row.reference_key,
     status: 'COMPLETED',
     amount: row.amount,
+    description:
+      row.transfer_type === 'DASP_WITHDRAWAL'
+        ? 'CryptoPay: withdrawal dari Indorax'
+        : null,
     destination: {
       walletId: row.destination_wallet_id,
       username: row.destination_username,
@@ -149,7 +175,8 @@ async function findTreasury(
 
 export async function executeInternalWithdrawal(
   input: InternalWithdrawalInput,
-  treasuryUsername: string
+  treasuryUsername: string,
+  transferType: WithdrawalTransferType = 'INDORAX_WITHDRAWAL'
 ) {
   const email = normalizeWithdrawalEmail(input.email);
 
@@ -163,7 +190,7 @@ export async function executeInternalWithdrawal(
 
     if (existing) {
       if (
-        existing.transfer_type !== 'INDORAX_WITHDRAWAL' ||
+        existing.transfer_type !== transferType ||
         existing.customer_email !== email ||
         existing.amount !== input.amount
       ) {
@@ -262,7 +289,9 @@ export async function executeInternalWithdrawal(
       );
     }
 
-    const fundingReference = `indorax-withdrawal:${input.withdrawalId}:funding`;
+    const fundingReference =
+      `${transferType.toLowerCase().replace('_', '-')}:` +
+      `${input.withdrawalId}:funding`;
     const funding = await client.query(
       `
         INSERT INTO wallet_credits (
@@ -272,10 +301,11 @@ export async function executeInternalWithdrawal(
           amount,
           balance_after
         )
-        VALUES ($1, 'INDORAX_WITHDRAWAL', $2, $3, $4)
+        VALUES ($1, $2, $3, $4, $5)
       `,
       [
         lockedTreasury.id,
+        transferType,
         fundingReference,
         input.amount,
         fundedTreasuryBalance.toString()
@@ -309,11 +339,12 @@ export async function executeInternalWithdrawal(
           destination_wallet_id,
           amount
         )
-        VALUES ($1, 'INDORAX_WITHDRAWAL', $2, $3, $4, $5, $6)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING id, created_at
       `,
       [
         input.withdrawalId,
+        transferType,
         email,
         fundingReference,
         lockedTreasury.id,
@@ -387,7 +418,7 @@ export async function executeInternalWithdrawal(
       {
         id: transfer.id,
         reference_key: input.withdrawalId,
-        transfer_type: 'INDORAX_WITHDRAWAL',
+        transfer_type: transferType,
         customer_email: email,
         amount: input.amount,
         created_at: transfer.created_at,
@@ -407,7 +438,8 @@ export async function executeInternalDeposit(
     email: string;
     amount: string;
   },
-  treasuryUsername: string
+  treasuryUsername: string,
+  transferType: DepositTransferType = 'INDORAX_DEPOSIT'
 ) {
   const email = normalizeWithdrawalEmail(input.email);
 
@@ -421,7 +453,7 @@ export async function executeInternalDeposit(
 
     if (existing) {
       if (
-        existing.transfer_type !== 'INDORAX_DEPOSIT' ||
+        existing.transfer_type !== transferType ||
         existing.customer_email !== email ||
         existing.amount !== input.amount
       ) {
@@ -524,7 +556,9 @@ export async function executeInternalDeposit(
     }
 
     const sourceBalanceAfter = sourceBalance - amount;
-    const fundingReference = `indorax-deposit:${input.depositId}:funding`;
+    const fundingReference =
+      `${transferType.toLowerCase().replace('_', '-')}:` +
+      `${input.depositId}:funding`;
     const funding = await client.query(
       `
         INSERT INTO wallet_credits (
@@ -534,10 +568,11 @@ export async function executeInternalDeposit(
           amount,
           balance_after
         )
-        VALUES ($1, 'INDORAX_DEPOSIT', $2, $3, $4)
+        VALUES ($1, $2, $3, $4, $5)
       `,
       [
         lockedTreasury.id,
+        transferType,
         fundingReference,
         input.amount,
         treasuryBalanceAfter.toString()
@@ -562,11 +597,12 @@ export async function executeInternalDeposit(
           destination_wallet_id,
           amount
         )
-        VALUES ($1, 'INDORAX_DEPOSIT', $2, $3, $4, $5, $6)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING id, created_at
       `,
       [
         input.depositId,
+        transferType,
         email,
         fundingReference,
         lockedSource.id,
@@ -624,7 +660,7 @@ export async function executeInternalDeposit(
       {
         id: transfer.id,
         reference_key: input.depositId,
-        transfer_type: 'INDORAX_DEPOSIT',
+        transfer_type: transferType,
         customer_email: email,
         amount: input.amount,
         created_at: transfer.created_at,
