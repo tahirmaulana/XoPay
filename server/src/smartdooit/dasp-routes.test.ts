@@ -229,6 +229,14 @@ test('DASP withdrawal history labels reflect each account perspective', () => {
       'OUTGOING',
       'Indorax'
     ),
-    null
+    'CryptoPay: deposit ke Indorax'
+  );
+  assert.equal(
+    getSmartDooitTransactionDescription(
+      'DASP_DEPOSIT',
+      'INCOMING',
+      'Customer Name'
+    ),
+    'CryptoPay: deposit dari Customer Name'
   );
 });
